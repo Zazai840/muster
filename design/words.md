@@ -1,0 +1,17 @@
+# Words
+
+Voice: quiet conductor [A63]
+Examples: "3 need you." / "Merged." / "Space didn't start. Retry?" [A63]
+Glossary: space, never sandbox [A17]
+Glossary: job, mission, result, proposal, proof, agent, project [A36, A37, A38, A64]
+Glossary: team, never fleet [A64]
+Dates: 11 Dec 2026, 2:46 pm [A65]
+Cost: $, £ or share of the subscription, switched in Settings [A66]
+Button: "Approve and merge" [A67]
+Empty inbox: "Nothing needs you. Start a mission?" [A68]
+Error: what happened, then what next [A79]
+Flag reason: "Flagged: checks still fail after 2 retries." [A124]
+Proof: "Tests ran: 212 passed." [A125]
+Result body headings: Why, What changed, Before, After [A123]
+Link to the diff: "Open in Code" [A126]
+Proposal while revising: "Revising" [A129]
