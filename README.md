@@ -31,11 +31,14 @@ Cost shows `unknown`, never `$0`, when an agent reports no price. Override CLI p
 `SandboxProvider` (`src/sandbox.ts`) is the seam. Only the local provider exists: git worktrees under
 `.muster/sandboxes`. It is **not isolated**; the agent runs as you, so Claude runs in `acceptEdits`
 and Gemini in `auto_edit` mode there, and they are only given full permissions on an isolated
-provider. A cloud provider is not built yet.
+provider. Codex always runs with `--full-auto` (its own workspace sandbox is its only limit) and
+takes the goal after `--`. A cloud provider is not built yet; development stays free on the local one.
 
 ## Crash recovery
 
-A run records its process id. `muster resume` refuses while that process is alive; otherwise it kills
+A run records its process id and start time, and so does every agent process (Claude's too); a saved pid
+whose process started at a different time is treated as reused and never signalled.
+`muster resume` refuses while the run process is alive; otherwise it kills
 agent process groups left behind, puts unfinished tasks back to pending (deleting their partial
 branch) and runs them again. Finished tasks are never rerun.
 

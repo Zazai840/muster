@@ -64,8 +64,10 @@ if (cmd === "run" && arg) {
   if (!AGENTS[values.agent!]) throw new Error(`unknown agent: ${values.agent}`);
   const goals = readFileSync(arg, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
   if (!goals.length) throw new Error(`${arg} holds no goals`);
+  const concurrency = Number(values.concurrency);
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error(`--concurrency must be a whole number of 1 or more, got "${values.concurrency}"`);
   ignoreMusterDir();
-  const runId = store.createRun(values.agent!, Number(values.concurrency), await currentCommit(repo), goals);
+  const runId = store.createRun(values.agent!, concurrency, await currentCommit(repo), goals);
   await drive(runId);
 } else if (cmd === "status") {
   const id = store.latestRunId();

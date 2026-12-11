@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { procStart } from "./proc.ts";
 
 export type Status = "pending" | "running" | "done" | "failed" | "killed";
 
@@ -17,6 +18,7 @@ export interface Task {
   result: string | null;
   error: string | null;
   agent_pid: number | null;
+  agent_started: string | null;
   kill_requested: number;
   started_at: number | null;
   finished_at: number | null;
@@ -28,17 +30,18 @@ export interface Run {
   concurrency: number;
   base: string;
   pid: number | null;
+  pid_started: string | null;
 }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, agent TEXT NOT NULL, concurrency INTEGER NOT NULL,
-  base TEXT NOT NULL, pid INTEGER, created_at INTEGER NOT NULL);
+  base TEXT NOT NULL, pid INTEGER, pid_started TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id), goal TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending', branch TEXT, attempt INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER, result TEXT, error TEXT,
-  agent_pid INTEGER, kill_requested INTEGER NOT NULL DEFAULT 0, started_at INTEGER, finished_at INTEGER);
+  agent_pid INTEGER, agent_started TEXT, kill_requested INTEGER NOT NULL DEFAULT 0, started_at INTEGER, finished_at INTEGER);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
@@ -57,8 +60,8 @@ export class Store {
   createRun(agent: string, concurrency: number, base: string, goals: string[]): number {
     const now = Date.now();
     const run = this.db
-      .prepare("INSERT INTO runs (agent, concurrency, base, pid, created_at) VALUES (?,?,?,?,?)")
-      .run(agent, concurrency, base, process.pid, now);
+      .prepare("INSERT INTO runs (agent, concurrency, base, pid, pid_started, created_at) VALUES (?,?,?,?,?,?)")
+      .run(agent, concurrency, base, process.pid, procStart(process.pid), now);
     const runId = Number(run.lastInsertRowid);
     const ins = this.db.prepare("INSERT INTO tasks (run_id, goal) VALUES (?,?)");
     for (const g of goals) ins.run(runId, g);
@@ -75,7 +78,7 @@ export class Store {
   }
 
   setRunPid(id: number, pid: number | null) {
-    this.db.prepare("UPDATE runs SET pid=? WHERE id=?").run(pid, id);
+    this.db.prepare("UPDATE runs SET pid=?, pid_started=? WHERE id=?").run(pid, pid === null ? null : procStart(pid), id);
   }
 
   tasks(runId: number): Task[] {
@@ -118,9 +121,6 @@ export class Store {
       .run(taskId, Date.now(), type, data === undefined ? null : JSON.stringify(data));
   }
 
-  events(taskId: number): { ts: number; type: string; data: string | null }[] {
-    return this.db.prepare("SELECT ts, type, data FROM events WHERE task_id=? ORDER BY id").all(taskId) as never;
-  }
 
   close() {
     this.db.close();

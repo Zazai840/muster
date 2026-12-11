@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claudeAgent, codexAgent, geminiAgent } from "../src/agents.ts";
+import { AgentError, claudeAgent, codexAgent, geminiAgent } from "../src/agents.ts";
+import { procStart } from "../src/proc.ts";
 import { Store } from "../src/db.ts";
-import { fixtureRepo, goals, muster, finish, script } from "./helpers.ts";
+import { fixtureRepo, muster, finish, script } from "./helpers.ts";
 import { join } from "node:path";
 
 const ctx = (cwd: string, isolated = false) => ({
-  goal: "do it", cwd, signal: new AbortController().signal, isolated, onPid() {}, log() {},
+  goal: "do it", cwd, signal: new AbortController().signal, isolated, onPid() {},
 });
 
 // Intent: the captain asked for Claude, Codex and Gemini from the start.
@@ -23,6 +24,51 @@ test("claude adapter reads cost and tokens from the SDK result and fails on an e
   assert.equal(seen[1].permissionMode, "bypassPermissions");
   const bad = claudeAgent(async function* () { yield { type: "result", subtype: "error_max_turns" }; });
   await assert.rejects(bad(ctx("/w")), /error_max_turns/);
+});
+
+// Intent: review F2 - money spent by an agent that then fails must still be recorded.
+test("a failed Claude result and a failed codex run keep the cost and tokens they reported", async () => {
+  const bad = claudeAgent(async function* () {
+    yield { type: "result", subtype: "error_max_turns", total_cost_usd: 0.3, usage: { input_tokens: 9, output_tokens: 2 } };
+  });
+  const e1 = await bad(ctx("/w")).catch((e) => e);
+  assert.ok(e1 instanceof AgentError);
+  assert.deepEqual(e1.usage, { costUsd: 0.3, inputTokens: 9, outputTokens: 2 });
+
+  const fx = fixtureRepo([]);
+  process.env.MUSTER_CODEX_BIN = script(fx.dir, "codex", `echo '{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":7}}'; exit 3`);
+  const e2 = await codexAgent(ctx(fx.dir)).catch((e) => e);
+  assert.match(e2.message, /exited 3/);
+  assert.equal(e2.usage.inputTokens, 50);
+  assert.equal(e2.usage.outputTokens, 7);
+});
+
+// Intent: review F4 - the Claude process must be a recorded process group so kill and resume reach it.
+test("the Claude adapter spawns its process in its own group, reports the pid and kills the group on abort", async () => {
+  const pids: number[] = [];
+  const ac = new AbortController();
+  const agent = claudeAgent(async function* (a) {
+    const spawnIt = a.options.spawnClaudeCodeProcess as (o: unknown) => { pid: number };
+    const child = spawnIt({ command: "sh", args: ["-c", "sleep 30"], cwd: "/", env: process.env, signal: ac.signal });
+    assert.notEqual(procStart(child.pid), null);
+    process.kill(-child.pid, 0); // throws unless the child leads its own group
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.throws(() => process.kill(-child.pid, 0), "group gone after abort");
+    yield { type: "result", subtype: "success", result: "ok" };
+  });
+  await agent({ ...ctx("/w"), signal: ac.signal, onPid: (p) => pids.push(p) });
+  assert.equal(pids.length, 1);
+});
+
+// Intent: review F10 - a goal that starts with "-" must reach codex as the goal, not as a flag.
+test("codex receives the goal after --", async () => {
+  const fx = fixtureRepo([]);
+  process.env.MUSTER_CODEX_BIN = script(fx.dir, "codex", `echo '{}'; printf '%s\\n' "$@" > "${fx.dir}/args.txt"`);
+  await codexAgent({ ...ctx(fx.dir), goal: "--help me" });
+  const { readFileSync } = await import("node:fs");
+  const args = readFileSync(join(fx.dir, "args.txt"), "utf8").split("\n");
+  assert.deepEqual(args.slice(-3, -1), ["--", "--help me"]);
 });
 
 test("codex adapter sums tokens from JSON events and reports no price", async () => {

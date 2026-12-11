@@ -16,7 +16,6 @@ export interface Sandbox {
 }
 
 export interface SandboxProvider {
-  name: string;
   create(taskId: number, base: string): Promise<Sandbox>;
 }
 
@@ -25,7 +24,6 @@ const git = (cwd: string, ...args: string[]) =>
 
 /** git worktrees inside `<repo>/.muster/sandboxes`. Not isolated: the agent runs as the engineer. */
 export class LocalProvider implements SandboxProvider {
-  name = "local";
   private lock: Promise<unknown> = Promise.resolve();
 
   private repo: string;

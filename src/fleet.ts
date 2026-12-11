@@ -1,5 +1,6 @@
-import { Store, type Task } from "./db.ts";
-import { AGENTS, killGroup, type Agent } from "./agents.ts";
+import { Store, type Run, type Task } from "./db.ts";
+import { AGENTS, AgentError, type Agent } from "./agents.ts";
+import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { deleteBranch, type SandboxProvider } from "./sandbox.ts";
 
 export interface FleetOptions {
@@ -12,15 +13,7 @@ export interface FleetOptions {
 
 export const branchFor = (t: Pick<Task, "id" | "run_id">) => `muster/r${t.run_id}-t${t.id}`;
 
-const alive = (pid: number | null) => {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+const runAlive = (run: Run) => sameProcess(run.pid, run.pid_started);
 
 /**
  * Makes a crashed run restartable: stops agents the dead process left behind and puts
@@ -28,12 +21,12 @@ const alive = (pid: number | null) => {
  */
 export async function recover(store: Store, runId: number, repo: string) {
   const run = store.run(runId);
-  if (run.pid && run.pid !== process.pid && alive(run.pid)) throw new Error(`run ${runId} is still running (pid ${run.pid})`);
+  if (run.pid && run.pid !== process.pid && runAlive(run)) throw new Error(`run ${runId} is still running (pid ${run.pid})`);
   for (const t of store.tasks(runId)) {
     if (t.status !== "running") continue;
-    if (t.agent_pid) killGroup(t.agent_pid);
+    if (t.agent_pid) killGroup(t.agent_pid, t.agent_started);
     await deleteBranch(repo, branchFor(t));
-    store.update(t.id, { status: "pending", agent_pid: null, branch: null });
+    store.update(t.id, { status: "pending", agent_pid: null, agent_started: null, branch: null });
     store.event(t.id, "recovered", { attempt: t.attempt });
   }
 }
@@ -66,8 +59,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         cwd: sandbox.path,
         signal: ac.signal,
         isolated: sandbox.isolated,
-        onPid: (pid) => store.update(t.id, { agent_pid: pid }),
-        log: (type, data) => store.event(t.id, type, data),
+        onPid: (pid) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) }),
       });
       const committed = await sandbox.commit(branch, `muster: ${t.goal.slice(0, 60)}`);
       store.update(t.id, {
@@ -78,15 +70,21 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         input_tokens: res.inputTokens,
         output_tokens: res.outputTokens,
         agent_pid: null,
+        agent_started: null,
         finished_at: Date.now(),
       });
       store.event(t.id, committed ? "done" : "done-no-changes");
     } catch (e) {
+      const usage = e instanceof AgentError ? e.usage : {};
       const killed = ac.signal.aborted || store.task(t.id)?.kill_requested;
       store.update(t.id, {
         status: killed ? "killed" : "failed",
         error: killed ? null : String((e as Error).message),
+        cost_usd: usage.costUsd ?? null,
+        input_tokens: usage.inputTokens ?? null,
+        output_tokens: usage.outputTokens ?? null,
         agent_pid: null,
+        agent_started: null,
         finished_at: Date.now(),
       });
       store.event(t.id, killed ? "killed" : "failed", killed ? undefined : { error: String((e as Error).message) });
@@ -121,9 +119,9 @@ export function killTask(store: Store, id: number): string {
   if (t.status === "done" || t.status === "failed" || t.status === "killed") return `task ${id} already ${t.status}`;
   store.update(id, { kill_requested: 1 });
   const run = store.run(t.run_id);
-  if (t.status === "pending" || !alive(run.pid)) {
-    if (t.agent_pid) killGroup(t.agent_pid);
-    store.update(id, { status: "killed", agent_pid: null, finished_at: Date.now() });
+  if (t.status === "pending" || !runAlive(run)) {
+    if (t.agent_pid) killGroup(t.agent_pid, t.agent_started);
+    store.update(id, { status: "killed", agent_pid: null, agent_started: null, finished_at: Date.now() });
     store.event(id, "killed");
   }
   return `task ${id} killed`;

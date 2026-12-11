@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/db.ts";
+import { AgentError } from "../src/agents.ts";
+import { LocalProvider, currentCommit } from "../src/sandbox.ts";
+import { recover, runFleet } from "../src/fleet.ts";
+import { procStart } from "../src/proc.ts";
+import { spawn } from "node:child_process";
 import { fixtureRepo, goals, muster, finish } from "./helpers.ts";
 import { join } from "node:path";
 
@@ -72,4 +77,52 @@ test("resume refuses while the run's process is alive", async () => {
   p.kill("SIGKILL");
   await closed;
   s.close();
+});
+
+// Intent: review F2 - a task that fails after reporting cost keeps that cost.
+test("a failed task keeps the cost its agent reported", async () => {
+  const fx = fixtureRepo(["one"]);
+  const store = open(fx.dir);
+  const id = store.createRun("fake", 1, await currentCommit(fx.dir), ["one"]);
+  const agent = async () => { throw new AgentError("out of turns", { costUsd: 0.3, inputTokens: 9, outputTokens: 2 }); };
+  await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent });
+  const t = store.tasks(id)[0];
+  assert.deepEqual([t.status, t.cost_usd, t.input_tokens, t.output_tokens], ["failed", 0.3, 9, 2]);
+  store.close();
+});
+
+// Intent: review F3 - resume stops leftover agents but never signals a process whose pid was reused.
+test("recover kills an agent group whose start time matches and spares one whose pid was reused", async () => {
+  const fx = fixtureRepo(["a", "b"]);
+  const store = open(fx.dir);
+  const id = store.createRun("fake", 1, await currentCommit(fx.dir), ["a", "b"]);
+  const sleeper = () => spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  const mine = sleeper(), reused = sleeper();
+  const live = (pid: number) => { try { process.kill(-pid, 0); return true; } catch { return false; } };
+  try {
+    const [a, b] = store.tasks(id);
+    store.update(a.id, { status: "running", agent_pid: mine.pid!, agent_started: procStart(mine.pid!) });
+    store.update(b.id, { status: "running", agent_pid: reused.pid!, agent_started: "Thu Jan  1 00:00:00 1970" });
+    // The run's saved pid now names a live, different process: resume must not treat the run as alive.
+    store.db.prepare("UPDATE runs SET pid=?, pid_started=? WHERE id=?").run(reused.pid!, "Thu Jan  1 00:00:00 1970", id);
+    await recover(store, id, fx.dir);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(live(mine.pid!), false, "matching agent group was killed");
+    assert.equal(live(reused.pid!), true, "reused pid was left alone");
+    assert.deepEqual(store.tasks(id).map((t) => t.status), ["pending", "pending"]);
+  } finally {
+    for (const c of [mine, reused]) try { process.kill(-c.pid!, "SIGKILL"); } catch {}
+    store.close();
+  }
+});
+
+// Intent: review F9 - a bad --concurrency is refused instead of leaving every task pending.
+test("run rejects a non-numeric or zero --concurrency and creates no run", async () => {
+  const fx = fixtureRepo(goals(2));
+  for (const bad of ["abc", "0"]) {
+    const r = await finish(muster(fx.dir, ["run", join(fx.dir, "goals.txt"), "--agent", "fake", "--concurrency", bad]));
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /--concurrency must be a whole number/);
+  }
+  assert.equal(open(fx.dir).latestRunId(), null);
 });
