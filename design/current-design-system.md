@@ -10,7 +10,7 @@ Muster is a desktop app (Mac, Windows, Linux). One engineer runs a team of AI co
 - **Designed only**: the screen is specified in `design/screens/*.md` and `design/flows.md` but has no code on `main`.
 - **In flight**: another task is building it now. Its decisions are recorded in the In flight section at the end. Do not treat in-flight items as built.
 
-Built screens: **Inbox**, **Team**, **Settings**. Designed only: **Spaces**, **Proposals**, **Code**, **Planner**, **Ask bar**.
+Built screens: **Inbox**, **Team**, **Spaces**, **Settings**. Designed only: **Proposals**, **Code**, **Planner**, **Ask bar**.
 
 Words in quotes are exact strings in the built UI or the design files.
 
@@ -107,7 +107,7 @@ Built on `main`. Two regions: a sidebar on the left and the page on the right.
 - The page (`main`) fills the rest. It has padding 16 px and a 12 px gap between the heading, banner and content.
 - The app opens on **Inbox** (`#inbox` is the default hash). Each screen is a hash route: `#inbox`, `#team`, `#settings`.
 
-**Designed but not in the sidebar yet:** Proposals, Spaces, Code and Planner. The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
+**Designed but not in the sidebar yet:** Proposals, Code and Planner. Spaces is in the sidebar after Team. The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
 
 ---
 
@@ -167,13 +167,13 @@ Inbox
 | --- | --- | --- |
 | Ideal | Built | The list and the selected result, as above. |
 | No results | Built (shares Done) | Empty state: "Nothing needs you. Start a mission?" centred in glass circles. The words are plain text, not a button. |
-| First use | Not built | Design: setup steps (sign in, pick repos, spaces created). Built shows the same empty words as Done. In flight: MUST-27. |
+| First use | Not built | Design: setup steps (sign in, pick repos, spaces created). Built shows the same empty words as Done. Built: first use shows sign in, pick repos, spaces created on the Inbox. |
 | Loading | Built | Before the first data arrives: heading "Inbox" and three grey skeleton rows. |
 | Partial | Designed as server-side | A result with no proof is kept out of the Inbox until proof arrives. Nothing is shown in the UI. |
 | Error | Built | Error line in danger colour under the result's buttons, from the server's message. |
 | Offline | Built | Banner: "You're offline. Deciding waits until you're back." Buttons are disabled. |
 | Done | Built | Empty state: "Nothing needs you. Start a mission?" |
-| No access | Not built | Design: a full sign-in screen until the GitHub sign-in is back. In flight: MUST-27. |
+| No access | Built | A full sign-in screen replaces the window until the GitHub sign-in is back. |
 
 ### 3.2 Team (built)
 
@@ -253,7 +253,7 @@ Settings
 
 **Elements.**
 - **Subscriptions:** a list of added subscriptions, each with a glass **Remove** button. A select of the subscriptions not yet added (Claude, Codex, Gemini) and **Add subscription** appear only when some are left to add.
-- **Spaces:** a list of projects, each as "name · N spaces" (singular "space" for one). When none: "No projects yet." This is a read-only list. It is not the Spaces screen; Add project is not built.
+- **Spaces:** a list of projects, each as "name · N spaces" (singular "space" for one). When none: "No projects yet." This is a read-only list. The Spaces screen has the full list and Add project.
 - **Cost:** three radio options (Dollars, Pounds, Share of the subscription). Pounds shows a rate field; Share shows a monthly allowance field in dollars.
 - **Notifications and sound:** four checkboxes, one per notification event, and a muted note about the tick.
 - **Appearance:** three radio options, "Follow the computer", "Dark", "Light".
@@ -271,7 +271,7 @@ Settings
 
 No keys of its own.
 
-### 3.4 Spaces (designed only; in flight as MUST-27)
+### 3.4 Spaces (built)
 
 **Purpose.** Set up repos and spaces. A space is one isolated environment where one agent works on one job. Each project has its own spaces. Main action: **Add project**.
 
@@ -284,7 +284,7 @@ No keys of its own.
 - First use: setup steps (sign in to GitHub, pick repos, spaces created). Target: first agent running within 2 minutes.
 - No access: a full sign-in screen until the person signs in (A117).
 
-**Open states, now answered (in flight, MUST-27).** The captain picked:
+**Open states, answered and built.** The captain picked:
 - No results (repo search matches nothing): "No repos match" with the search text. Clear, nothing to press.
 - Partial (some of a project's spaces ready, some starting): the project shows "2 of 3 spaces ready" and the bar keeps going. Ready spaces take work at once.
 - Done (every space ready): switch to the Inbox at once.
@@ -350,14 +350,14 @@ Status per step. "Built" means the built window does it today.
 | **Change a setting** | Sidebar Settings > change a control; saves at once | Built |
 | **Connect a subscription** | Settings > Subscriptions > select > Add subscription; Remove to disconnect | Built |
 | **Notifications** | Settings > Notifications and sound > four checkboxes. The window sends a silent system notification with the tick. | Settings built; the window's notification path is built in `electron/main.mjs`. Which events the server emits was not traced. |
-| **Set up repos and spaces** | Spaces > Add project (one sheet) > steps with a bar and time left > first agent running within 2 minutes | Designed only (In flight: MUST-27) |
-| **First run** | Inbox > setup steps: sign in, pick repos, spaces created | Designed only (In flight: MUST-27). Built shows the empty Inbox words. |
-| **No access** | GitHub sign-in expires > full sign-in screen until signed in | Designed only (In flight: MUST-27 for Spaces; Inbox not yet planned) |
+| **Set up repos and spaces** | Spaces > Add project (one sheet) > steps with a bar and time left > first agent running within 2 minutes | Built |
+| **First run** | Inbox > setup steps: sign in, pick repos, spaces created | Built. |
+| **No access** | GitHub sign-in expires > full sign-in screen until signed in | Built |
 | **Start a mission** | Planner > goal > jobs split > small mission starts at once, big one waits for approval > one progress bar per mission | Designed only (In flight: MUST-28) |
 | **Ask a question** | ⌘K Ask bar on any screen > answer under the bar | Designed only (In flight: MUST-28) |
 | **Review a proposal** | Notification: proposal ready > Proposals > notes on the option > agent revises ("Revising") > new version side by side > Approve the picked option > stay on Proposals | Designed only |
 | **Read the code** | Inbox result > Open in Code > Code > notes > Send notes back | Designed only |
-| **Destructive confirm** | Drop a result (Inbox, built); close a space (Spaces, not built) | Drop built; close space designed only |
+| **Destructive confirm** | Drop a result (Inbox, built); close a space (Spaces, built) | Both built |
 | **Merge conflict** | Approve and merge fails on a conflict > the same agent fixes it > if the senior review agrees, the approval stands and the result merges. The person sees no conflict text. | Not built in the UI. In flight: MUST-26. |
 
 ---
