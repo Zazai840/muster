@@ -7,10 +7,10 @@ Muster works out the space from the words; when it cannot tell, it asks the pers
 | State | Answer |
 | --- | --- |
 | ideal | A134 |
-| no results | open |
-| first use | open |
+| no results | A173 |
+| first use | A174 |
 | loading | loading via the Inbox's handling [A138] |
-| partial | open |
+| partial | A175 |
 | error | error via the Inbox's handling [A138] |
 | offline | offline via the Inbox's handling [A138] |
 | done | n/a: an answer is the bar's end |

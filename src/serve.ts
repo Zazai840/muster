@@ -5,10 +5,9 @@ import { join, extname } from "node:path";
 import { Store, activeMerge, musterHome, type Task } from "./db.ts";
 import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
-import { runFleet, type ProjectMap } from "./fleet.ts";
+import { killTask, runFleet, type ProjectMap } from "./fleet.ts";
 import { sharedProvider } from "./space.ts";
 import { sameProcess } from "./proc.ts";
-import type { Agent } from "./agents.ts";
 import type { Facts } from "./checks.ts";
 import { ghCli, localSteps, slots, closeSpace, Setups, type GitHub, type Slot, type SetupView } from "./spaces.ts";
 
@@ -20,6 +19,8 @@ export interface GithubView {
   signIn: { code: string; url: string } | null;
 }
 const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
+import { AGENTS, type Agent } from "./agents.ts";
+import { askBar, progress, type Counts } from "./mission.ts";
 
 export interface Settings {
   theme: "system" | "dark" | "light";
@@ -102,11 +103,21 @@ export interface TeamRow {
 const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime();
 
 /** Everything the window draws, from the store alone. */
+export interface MissionView {
+  id: number;
+  goal: string;
+  state: "proposed" | "started";
+  /** `id` is null while the split waits for approval: no task exists yet. */
+  jobs: { id: number | null; title: string; project: string; state: string }[];
+  counts: Counts | null;
+}
+
 export function snapshot(store: Store, settings: Settings, github: GithubView = NO_GITHUB, setups = new Setups()) {
-  const runId = store.latestRunId();
-  const box = runId === null ? { flagged: [], ready: [], mergedToday: 0 } : inbox(store, runId);
-  const tasks = runId === null ? [] : store.tasks(runId);
-  const agent = runId === null ? "" : store.run(runId).agent;
+  const runIds = store.runIds();
+  const boxes = runIds.map((r) => inbox(store, r));
+  const box = { flagged: boxes.flatMap((b) => b.flagged), ready: boxes.flatMap((b) => b.ready), mergedToday: boxes.reduce((n, b) => n + b.mergedToday, 0) };
+  const tasks = runIds.flatMap((r) => store.tasks(r));
+  const agents = new Map(runIds.map((r) => [r, store.run(r).agent]));
   const flagged = new Set(box.flagged.map((i) => i.id));
   const ready = new Set(box.ready.map((i) => i.id));
   const stateOf = (t: Task) =>
@@ -119,18 +130,28 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     id: t.id,
     state: stateOf(t),
     job: (t.facts && (JSON.parse(t.facts) as Facts).report.title) || t.goal,
-    agent,
+    agent: agents.get(t.run_id)!,
     project: t.project ?? "-",
     space: t.space,
     cost: t.cost_usd,
     startedAt: t.started_at,
     finishedAt: t.finished_at,
   }));
+  const row = new Map(team.map((r) => [r.id, r]));
+  const missions = store.missions().flatMap((m): MissionView[] => {
+    if (m.state === "dropped") return [];
+    if (m.state === "proposed") return [{ id: m.id, goal: m.goal, state: "proposed", jobs: m.jobs.map((j) => ({ id: null, title: j.goal, project: j.project!, state: "Proposed" })), counts: null }];
+    const jobs = store.tasks(m.run_id!).map((t) => ({ id: t.id, title: row.get(t.id)!.job, project: t.project!, state: row.get(t.id)!.state }));
+    const counts = progress(jobs.map((j) => j.state));
+    // A finished mission leaves the list; its results live in the Inbox and Team [A174].
+    return counts.finished ? [] : [{ id: m.id, goal: m.goal, state: "started", jobs, counts }];
+  });
   const today = startOfToday();
   const spendToday = tasks.filter((t) => (t.started_at ?? 0) >= today).reduce((s, t) => s + (t.cost_usd ?? 0), 0);
   return {
     inbox: box,
     team,
+    missions,
     spendToday,
     projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, runId) as Slot[], setup: setups.get(p.name) as SetupView | null })),
     github,
@@ -169,6 +190,8 @@ export interface ServeOptions {
   port?: number;
   /** How often the store is read for changes; tests shorten it. */
   pollMs?: number;
+  /** The agent that answers the ask bar, plans missions and builds their jobs. */
+  agent?: string;
   /** Agents by name; tests inject here. */
   agents?: Record<string, Agent>;
   /** Where repos come from; tests give a stand-in for the gh command line. */
@@ -196,7 +219,9 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
   };
 
   const fixer = conflictFixer(o.store, { agents: o.agents });
-  // A sent-back result is a new job; this service runs it unless another process is already running that run.
+  const agentName = o.agent ?? "claude";
+  const drivers = new Set<Promise<void>>();
+  // A sent-back result or a started mission is a run; this service drives it unless another process is already running that run.
   const driving = new Set<number>();
   const kick = (runId: number) => {
     const run = o.store.run(runId);
@@ -204,9 +229,16 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     const projects: ProjectMap = {};
     for (const t of o.store.tasks(runId)) if (t.project) projects[t.project] = { repo: repoFor(t), spaces: o.store.project(t.project)?.spaces ?? run.concurrency, warm: !!o.store.project(t.project) };
     driving.add(runId);
-    runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
+    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
       .catch(() => {})
-      .finally(() => driving.delete(runId));
+      .finally(() => (driving.delete(runId), drivers.delete(d)));
+    drivers.add(d);
+  };
+  const start = (missionId: number) => {
+    const m = o.store.mission(missionId)!;
+    const runId = o.store.createRoutedRun(m.agent, 8, "", m.jobs);
+    o.store.setMission(m.id, "started", runId);
+    kick(runId);
   };
 
   const git = o.github ?? ghCli;
@@ -318,8 +350,9 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
       }
       if (url.pathname === "/api/drop") return outcome(res, await serial(() => drop(o.store, repoFor, id)));
       if (url.pathname === "/api/approve-ready") {
-        const runId = o.store.latestRunId();
-        return outcome(res, runId === null ? [] : await approveReady(o.store, repoFor, runId, fixer, { lock: serial }));
+        const out: Outcome[] = [];
+        for (const r of o.store.runIds()) out.push(...(await approveReady(o.store, repoFor, r, fixer, { lock: serial })));
+        return outcome(res, out);
       }
       if (url.pathname === "/api/send-back") {
         const r = await serial(() => sendBack(o.store, repoFor, id, String(body.note ?? "")));
@@ -371,6 +404,24 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         await closeSpace(o.store, setups, String(body.name), o.store.latestRunId());
         refresh();
         return send(res, 200, { ok: true });
+      if (url.pathname === "/api/ask") {
+        const agent = (o.agents ?? AGENTS)[agentName];
+        if (!agent) throw new Error(`unknown agent: ${agentName}`);
+        const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+        refresh();
+        return send(res, 200, r);
+      }
+      if (url.pathname === "/api/mission/approve" || url.pathname === "/api/mission/drop") {
+        if (o.store.mission(id)?.state !== "proposed") throw new Error(`mission ${id} is not waiting for approval`);
+        if (url.pathname.endsWith("approve")) start(id);
+        else o.store.setMission(id, "dropped");
+        refresh();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/stop") {
+        const message = killTask(o.store, id);
+        refresh();
+        return send(res, 200, { ok: true, message });
       }
       if (url.pathname === "/api/settings") {
         settings = changeSettings(settings, body);
@@ -394,6 +445,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     async close() {
       clearInterval(timer);
       clearInterval(ghTimer);
+      await Promise.all(drivers);
       for (const c of clients) c.end();
       server.closeAllConnections();
       await new Promise((ok) => server.close(ok));

@@ -55,7 +55,18 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
   .side .merged { flex-direction: column; align-items: center; gap: 0; padding: 0; }
 }
 
-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: var(--lg); gap: var(--md); overflow: hidden; }
+main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; padding: var(--lg); gap: var(--md); overflow: hidden; }
+.col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ask { display: flex; align-items: center; gap: var(--sm); margin: var(--lg) var(--lg) 0; padding: 0 var(--md); min-height: var(--button); border-radius: var(--radius); background: var(--glass); border: 1px solid var(--glass-edge); }
+.ask input { flex: 1; min-width: 0; background: none; border: 0; color: var(--text); font: inherit; min-height: var(--button); }
+.ask input:focus-visible { outline: none; }
+.ask:focus-within { outline: var(--focus-ring) solid var(--focus); outline-offset: 2px; }
+.ask kbd { font: inherit; }
+#ask-out:not(:empty) { margin: var(--sm) var(--lg) 0; }
+.answer { padding: var(--md) var(--lg); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+.pick { padding: var(--md) var(--lg); }
+.pick .why { color: var(--muted); }
+.pick .actions { margin-top: var(--md); }
 .head { display: flex; align-items: center; gap: var(--md); flex-wrap: wrap; }
 .banner { border: 1px solid var(--panel-edge); background: var(--panel-fill); border-radius: var(--radius); padding: var(--sm) var(--md); color: var(--warning); }
 
@@ -152,3 +163,17 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .firstrun .setup { margin: var(--md) 0 0; }
 .firstrun .setup .bar { margin-top: var(--sm); }
 .confirm.text-first span { flex-basis: 100%; }
+
+.missions { overflow: auto; display: flex; flex-direction: column; gap: var(--md); }
+.mission { padding: var(--lg); }
+.mission h2 { margin-bottom: var(--sm); overflow-wrap: anywhere; }
+.bar { display: flex; height: 8px; border-radius: 4px; background: var(--row-selected); overflow: hidden; }
+.bar i { display: block; height: 100%; }
+.bar .b-done { background: var(--success); } .bar .b-run { background: var(--muted); } .bar .b-wait { background: var(--warning); }
+.counts { margin: var(--sm) 0 0; color: var(--muted); }
+.mission details { margin-top: var(--md); }
+.mission summary { cursor: pointer; padding: var(--sm) 0; }
+.jobs { list-style: none; margin: 0; padding: 0; }
+.jobs li { display: flex; gap: var(--md); align-items: center; min-height: var(--row); padding: 2px 0; }
+.jobs .j-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.jobs .j-state { color: var(--muted); white-space: nowrap; }

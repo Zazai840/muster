@@ -72,6 +72,17 @@ export interface Task {
   finished_at: number | null;
 }
 
+/** A goal split into jobs. `proposed` waits for the person to approve the split; `started` has a run. */
+export interface Mission {
+  id: number;
+  goal: string;
+  jobs: Routed[];
+  state: "proposed" | "started" | "dropped";
+  run_id: number | null;
+  agent: string;
+  created_at: number;
+}
+
 export interface Run {
   id: number;
   agent: string;
@@ -94,6 +105,9 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE TABLE IF NOT EXISTS projects (
   name TEXT PRIMARY KEY, repo TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '[]',
   spaces INTEGER NOT NULL, provider TEXT NOT NULL DEFAULT 'local');
+CREATE TABLE IF NOT EXISTS missions (
+  id INTEGER PRIMARY KEY, goal TEXT NOT NULL, jobs TEXT NOT NULL, state TEXT NOT NULL,
+  run_id INTEGER, agent TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
@@ -168,6 +182,27 @@ export class Store {
     for (const t of tasks)
       ins.run(runId, t.goal, t.level, t.project, t.base, JSON.stringify(t.route), t.project ? "pending" : "needs-you", t.usage?.costUsd ?? null, t.usage?.inputTokens ?? null, t.usage?.outputTokens ?? null);
     return runId;
+  }
+
+  addMission(goal: string, jobs: Routed[], agent: string): number {
+    const r = this.db.prepare("INSERT INTO missions (goal, jobs, state, agent, created_at) VALUES (?,?,'proposed',?,?)").run(goal, JSON.stringify(jobs), agent, Date.now());
+    return Number(r.lastInsertRowid);
+  }
+
+  missions(): Mission[] {
+    return (this.db.prepare("SELECT * FROM missions ORDER BY id").all() as unknown as (Omit<Mission, "jobs"> & { jobs: string })[]).map((m) => ({ ...m, jobs: JSON.parse(m.jobs) }));
+  }
+
+  mission(id: number): Mission | undefined {
+    return this.missions().find((m) => m.id === id);
+  }
+
+  setMission(id: number, state: Mission["state"], runId: number | null = null) {
+    this.db.prepare("UPDATE missions SET state=?, run_id=? WHERE id=?").run(state, runId, id);
+  }
+
+  runIds(): number[] {
+    return (this.db.prepare("SELECT id FROM runs ORDER BY id").all() as { id: number }[]).map((r) => r.id);
   }
 
   /** Answers a task waiting for a project: it takes the project and goes back to pending. */

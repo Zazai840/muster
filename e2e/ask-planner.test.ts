@@ -1,0 +1,143 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Browser, type Page, type TestContext } from "playwright-core";
+import { Store } from "../src/db.ts";
+import { fakeAgent } from "../src/agents.ts";
+import { startServe } from "../src/serve.ts";
+import { fixtureRepo } from "../test/helpers.ts";
+
+const axe = createRequire(import.meta.url).resolve("axe-core");
+const SHOTS = process.env.E2E_SHOTS ?? mkdtempSync(join(tmpdir(), "muster-shots-"));
+mkdirSync(SHOTS, { recursive: true });
+let browser: Browser;
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser.close(); });
+
+async function served(t: TestContext, spaces = 4) {
+  const web = fixtureRepo([]);
+  const api = fixtureRepo([]);
+  const home = mkdtempSync(join(tmpdir(), "muster-home-"));
+  const store = new Store(join(home, "muster.db"));
+  store.addProject({ name: "web", repo: web.dir, aliases: [], spaces });
+  store.addProject({ name: "api", repo: api.dir, aliases: [], spaces });
+  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent } });
+  t.after(async () => { await s.close(); store.close(); });
+  return s;
+}
+
+async function open(url: string, o: { scheme?: "dark" | "light"; width?: number; hash?: string } = {}) {
+  const ctx = await browser.newContext({ viewport: { width: o.width ?? 1280, height: 800 }, colorScheme: o.scheme ?? "dark" });
+  const page = await ctx.newPage();
+  await page.goto(url + (o.hash ?? ""));
+  await page.waitForSelector("main h1");
+  return page;
+}
+const shot = (p: Page, name: string) => p.screenshot({ path: join(SHOTS, `${name}.png`) });
+const ask = async (p: Page, text: string) => { await p.keyboard.press("Control+k"); await p.keyboard.type(text); await p.keyboard.press("Enter"); };
+
+async function violations(page: Page) {
+  await page.addScriptTag({ path: axe });
+  const r = await page.evaluate(() => (globalThis as any).axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] }));
+  return r.violations.map((v: any) => `${v.id}: ${v.nodes.map((n: any) => n.target.join(" ")).join(" | ")}`);
+}
+
+// Intent: A34, A120, A170 - the bar is on every screen, opens with the shortcut, and says one placeholder.
+test("the ask bar is on every screen and the shortcut focuses it", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  for (const hash of ["#inbox", "#team", "#planner", "#settings"]) {
+    await page.evaluate((h) => (location.hash = h), hash);
+    await page.locator("#ask-text").blur();
+    await page.keyboard.press("Control+k");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "ask-text", hash);
+  }
+  assert.equal(await page.locator("#ask-text").getAttribute("placeholder"), "Ask a question or start a mission");
+  assert.equal(await page.locator("#ask-out").innerText(), "", "first use shows nothing under the bar");
+});
+
+// Intent: A134, A169 - a question is answered right under the bar; an empty answer leaves the area closed; Escape clears it.
+test("a question is answered under the bar and starts no mission", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "What does web do?");
+  await page.getByText("Answer: What does web do?").waitFor();
+  assert.equal(await page.locator("#ask-out [role=status]").count(), 1);
+  await shot(page, "ask-answer-1280-dark");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#ask-out").innerText(), "");
+  await page.locator("#ask-text").fill("");
+  await ask(page, "What is NOANSWER?");
+  await page.waitForFunction(() => !document.querySelector("#ask-out .skel-row"));
+  assert.equal(await page.locator("#ask-out").innerText(), "");
+  assert.equal(await page.locator("#ask-out").innerHTML(), "");
+  assert.equal(await page.evaluate(() => location.hash), "");
+});
+
+// Intent: A135, A171 - an unsure request asks for the project first; nothing starts until the person picks.
+test("an unsure request asks which project, then starts a mission in the Planner", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "tidy things up");
+  await page.getByRole("group", { name: "Pick a project" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Start" }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => fetch("/api/state").then((r) => r.json()).then((s) => s.team.length)), 0, "something started before the pick");
+  await shot(page, "ask-pick-1280-dark");
+  await page.getByRole("button", { name: "api" }).click();
+  assert.equal(await page.getByRole("button", { name: "api" }).getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "Start" }).click();
+  await page.waitForFunction(() => location.hash === "#planner");
+  assert.equal(await page.locator("#ask-text").inputValue(), "");
+});
+
+// Intent: A133, A174 - one bar per mission with counts; a finished mission leaves the list for the empty words.
+test("a mission shows one bar with counts, lists its jobs, then leaves when finished", async (t) => {
+  process.env.MUSTER_FAKE_MS = "1200";
+  t.after(() => { delete process.env.MUSTER_FAKE_MS; });
+  const s = await served(t);
+  const page = await open(s.url, { hash: "#planner" });
+  assert.equal(await page.locator("main .empty").innerText(), "No missions yet. Start one?");
+  await shot(page, "planner-empty-1280-dark");
+  await ask(page, "@web add a limiter; write its docs; add a test");
+  await page.locator(".bar").waitFor();
+  const label = await page.locator(".bar").getAttribute("aria-label");
+  assert.match(label!, /^\d of 3 done, \d running, 0 waiting on you$/);
+  assert.match(await page.locator(".counts").innerText(), /^\d done · \d running · 0 waiting on you$/);
+  await page.getByText("Jobs · 3").click();
+  assert.equal(await page.getByRole("button", { name: /^Stop / }).count(), 3);
+  await shot(page, "planner-mission-1280-dark");
+  assert.deepEqual(await violations(page), []);
+  await page.getByRole("button", { name: /^Stop add a test/ }).click();
+  await page.waitForFunction(() => document.querySelector("main .empty"), undefined, { timeout: 15000 });
+  assert.equal(await page.locator("main .empty").innerText(), "No missions yet. Start one?");
+});
+
+// Intent: A132, A156 - a mission of more than 10 jobs shows its split and starts only on approval.
+test("a big mission shows its split first and starts when approved", async (t) => {
+  const s = await served(t, 12);
+  const page = await open(s.url, { hash: "#planner" });
+  await ask(page, `@web ${Array.from({ length: 11 }, (_, i) => `job number ${i + 1}`).join("; ")}`);
+  await page.getByRole("button", { name: "Approve split" }).waitFor();
+  assert.equal(await page.locator(".jobs li").count(), 11);
+  assert.equal(await page.evaluate(() => fetch("/api/state").then((r) => r.json()).then((s) => s.team.length)), 0);
+  await shot(page, "planner-split-1280-dark");
+  assert.deepEqual(await violations(page), []);
+  await page.getByRole("button", { name: "Approve split" }).click();
+  await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((s) => s.team.length === 11));
+});
+
+// Intent: A85, A118 - light mode and the narrow window keep the bar and the Planner readable.
+test("light mode and 880 px width pass the accessibility audit with the bar and a mission", async (t) => {
+  process.env.MUSTER_FAKE_MS = "1500";
+  t.after(() => { delete process.env.MUSTER_FAKE_MS; });
+  const s = await served(t);
+  const page = await open(s.url, { scheme: "light", width: 880, hash: "#planner" });
+  await ask(page, "@web one; two");
+  await page.locator(".bar").waitFor();
+  await shot(page, "planner-880-light");
+  assert.deepEqual(await violations(page), []);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});

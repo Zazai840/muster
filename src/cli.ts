@@ -236,7 +236,7 @@ if (cmd === "project") {
 } else if (cmd === "serve") {
   const port = values.port === undefined ? 0 : Number(values.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port must be a number from 0 to 65535, got "${values.port}"`);
-  const s = await startServe({ store, repo, port });
+  const s = await startServe({ store, repo, port, agent: values.agent });
   console.log(`Muster is on ${s.url}`);
   // The service outlives any window: it stops only when told to.
   const stop = async () => {
