@@ -1030,3 +1030,22 @@ where: card send-back-note-layout
 asked: Team words for a merge-conflict fix and a sent-back result
 picked: Written in: "don't need to mention conflicts to user. completed work is presented in the form of prs". So no word mentions a conflict: Team shows Merging while a fix and its review run, a returned result's flag reads "merging needed a fix and ...", and a sent-back result reads Sent back (builder's reading of the answer)
 where: card team-state-words
+## A169 · spaces build · 2026-12-11
+asked: Spaces, no results (the repo search in Add project matches no repo)
+picked: "No repos match" and the search text; nothing to press
+where: card muster-spaces-open-states
+
+## A170 · spaces build · 2026-12-11
+asked: Spaces, partial (some spaces ready, some still starting)
+picked: The project shows "2 of 3 spaces ready" and the bar keeps going; ready spaces take work at once
+where: card muster-spaces-open-states
+
+## A171 · spaces build · 2026-12-11
+asked: Spaces, done (every space of a new project is ready)
+picked: Switch to the Inbox at once: fastest to the first agent
+where: card muster-spaces-open-states
+
+## A172 · spaces build · 2026-12-11
+builder's calls, not asked: Close space closes the highest-numbered idle space, because claiming walks `name/1..N` and a gap would never be used; a project keeps at least one space; Add project gives 1 to 20 spaces, 3 by default; a failed step shows its line with Retry and Remove project; the sign-in screen shows only when a sign-in was held before and gh now says it is gone (never signed in is first use).
+where: spaces build
+

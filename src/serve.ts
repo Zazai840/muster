@@ -10,6 +10,16 @@ import { sharedProvider } from "./space.ts";
 import { sameProcess } from "./proc.ts";
 import type { Agent } from "./agents.ts";
 import type { Facts } from "./checks.ts";
+import { ghCli, localSteps, slots, closeSpace, Setups, type GitHub, type Slot, type SetupView } from "./spaces.ts";
+
+/** "in": signed in. "expired": it was once and is not now, so the window shows only a sign-in screen. "never": first use. */
+export interface GithubView {
+  state: "in" | "expired" | "never";
+  user: string | null;
+  /** The one-time code to enter while a sign-in is waiting. */
+  signIn: { code: string; url: string } | null;
+}
+const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
 
 export interface Settings {
   theme: "system" | "dark" | "light";
@@ -92,7 +102,7 @@ export interface TeamRow {
 const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime();
 
 /** Everything the window draws, from the store alone. */
-export function snapshot(store: Store, settings: Settings) {
+export function snapshot(store: Store, settings: Settings, github: GithubView = NO_GITHUB, setups = new Setups()) {
   const runId = store.latestRunId();
   const box = runId === null ? { flagged: [], ready: [], mergedToday: 0 } : inbox(store, runId);
   const tasks = runId === null ? [] : store.tasks(runId);
@@ -122,7 +132,8 @@ export function snapshot(store: Store, settings: Settings) {
     inbox: box,
     team,
     spendToday,
-    projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo })),
+    projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, runId) as Slot[], setup: setups.get(p.name) as SetupView | null })),
+    github,
     settings,
   };
 }
@@ -160,6 +171,8 @@ export interface ServeOptions {
   pollMs?: number;
   /** Agents by name; tests inject here. */
   agents?: Record<string, Agent>;
+  /** Where repos come from; tests give a stand-in for the gh command line. */
+  github?: GitHub;
 }
 
 export interface Serving {
@@ -196,14 +209,36 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
       .finally(() => driving.delete(runId));
   };
 
+  const git = o.github ?? ghCli;
+  const setups = new Setups();
+  /** Which GitHub repo each new project came from, for a retry of its fetch. */
+  const cameFrom = new Map<string, string>();
+  const seenFile = join(home, "github.json");
+  const everSignedIn = () => existsSync(seenFile);
+  const known = (): string | null => {
+    try { return JSON.parse(readFileSync(seenFile, "utf8")).user ?? null; } catch { return null; }
+  };
+  // Until gh answers, someone who signed in before is taken to still be: an offline launch must not show the sign-in screen.
+  let gh: GithubView = everSignedIn() ? { state: "in", user: known(), signIn: null } : { state: "never", user: null, signIn: null };
+  // A failed read (no network) keeps what was known: an offline laptop must not look like an expired sign-in.
+  const checkGithub = async () => {
+    try {
+      const user = await git.user();
+      if (user) {
+        if (!everSignedIn()) writeFileSync(seenFile, JSON.stringify({ user }));
+        gh = { state: "in", user, signIn: null };
+      } else gh = { state: everSignedIn() ? "expired" : "never", user: null, signIn: gh.signIn };
+    } catch {}
+    refresh();
+  };
   const clients = new Set<ServerResponse>();
-  let last = snapshot(o.store, settings);
+  let last = snapshot(o.store, settings, gh, setups);
   let lastJson = JSON.stringify(last);
   const push = (event: string, data: unknown) => {
     for (const c of clients) c.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   const refresh = () => {
-    const now = snapshot(o.store, settings);
+    const now = snapshot(o.store, settings, gh, setups);
     const json = JSON.stringify(now);
     if (json === lastJson) return;
     for (const n of notices(last, now)) push("notify", n);
@@ -211,7 +246,13 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     lastJson = json;
     push("state", now);
   };
+  setups.onChange = () => refresh();
   const timer = setInterval(refresh, o.pollMs ?? 1000);
+  let checkedAt = Date.now();
+  const ghTimer = setInterval(() => {
+    if (gh.signIn || Date.now() - checkedAt > 60_000) checkedAt = Date.now(), void checkGithub();
+  }, 2000);
+  await checkGithub();
 
   let port = 0;
   const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -252,6 +293,10 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         req.on("close", () => clients.delete(res));
         return;
       }
+      if (req.method === "GET" && url.pathname === "/api/repos") {
+        if (gh.state !== "in") return send(res, 401, { error: "Sign in to GitHub first." });
+        return send(res, 200, await git.repos());
+      }
       if (req.method === "GET") {
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         if (/^[\w.-]+$/.test(file) && TYPES[extname(file)] && existsSync(join(UI, file))) return send(res, 200, readFileSync(join(UI, file)), TYPES[extname(file)]);
@@ -281,6 +326,52 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         if (r.ok) kick(o.store.task(id)!.run_id);
         return outcome(res, r);
       }
+      if (url.pathname === "/api/github/sign-in") {
+        const r = await git.signIn();
+        gh = { ...gh, signIn: r };
+        refresh();
+        return send(res, 200, r);
+      }
+      if (url.pathname === "/api/projects") {
+        const spaces = Number(body.spaces);
+        if (!Number.isInteger(spaces) || spaces < 1 || spaces > 20) throw new Error("Spaces must be a whole number from 1 to 20.");
+        const picked: unknown = body.repos;
+        if (!Array.isArray(picked) || !picked.length || picked.some((r) => typeof r !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(r))) throw new Error("Pick at least one repo.");
+        const results = (picked as string[]).map((full) => {
+          const name = full.split("/")[1];
+          try {
+            o.store.addProject({ name, repo: join(home, "projects", name), aliases: [], spaces });
+            cameFrom.set(name, full);
+            void setups.start(name, localSteps(o.store, git, home, name, full));
+            return { ok: true, name };
+          } catch (e) {
+            return { ok: false, name, error: (e as Error).message };
+          }
+        });
+        refresh();
+        return send(res, 200, results);
+      }
+      if (url.pathname === "/api/projects/retry") {
+        const name = String(body.name);
+        if (!o.store.project(name)) throw new Error(`There is no project ${name}. Refresh the list.`);
+        if (setups.running(name)) throw new Error(`${name} is already starting its spaces.`);
+        const full = cameFrom.get(name) ?? null;
+        if (!full && !existsSync(join(o.store.project(name)!.repo, ".git"))) throw new Error(`Muster no longer knows where ${name} came from. Remove it and add it again.`);
+        void setups.start(name, localSteps(o.store, git, home, name, full));
+        refresh();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/projects/remove") {
+        o.store.removeProject(String(body.name));
+        setups.clear(String(body.name));
+        refresh();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/spaces/close") {
+        await closeSpace(o.store, setups, String(body.name), o.store.latestRunId());
+        refresh();
+        return send(res, 200, { ok: true });
+      }
       if (url.pathname === "/api/settings") {
         settings = changeSettings(settings, body);
         writeFileSync(settingsFile(home), JSON.stringify(settings, null, 2));
@@ -302,6 +393,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     token,
     async close() {
       clearInterval(timer);
+      clearInterval(ghTimer);
       for (const c of clients) c.end();
       server.closeAllConnections();
       await new Promise((ok) => server.close(ok));

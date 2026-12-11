@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { startServe, snapshot, notices, changeSettings, DEFAULT_SETTINGS, serveFile } from "../src/serve.ts";
-import { served } from "./helpers.ts";
+import { served, fakeGithub } from "./helpers.ts";
 import { seedMany } from "./seed.ts";
 
 // Intent: brief - the service answers only a window that holds this launch's token, on its own host and origin.
@@ -95,7 +95,7 @@ test("settings change only to known values and persist across a restart", async 
   assert.equal((await call("/api/settings", { theme: "light", currency: "gbp" })).status, 200);
   assert.equal((await call("/api/settings", { theme: "neon" })).status, 400);
   await s.close();
-  const again = await startServe({ store, repo: fx.dir, home });
+  const again = await startServe({ store, repo: fx.dir, home, github: fakeGithub() });
   const r = await fetch(`http://127.0.0.1:${again.port}/api/state`, { headers: { cookie: `muster=${again.token}` } });
   const j = await r.json();
   assert.equal(j.settings.theme, "light");

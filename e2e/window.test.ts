@@ -1,50 +1,24 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { open, shot, merged, violations } from "./page.ts";
 import { Store } from "../src/db.ts";
 import { startServe } from "../src/serve.ts";
-import { served, fixtureRepo } from "../test/helpers.ts";
+import { served, fixtureRepo, fakeGithub } from "../test/helpers.ts";
 import { fakeAgent, type Agent, type AgentCtx } from "../src/agents.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { runFleet } from "../src/fleet.ts";
 import { writeFileSync, readFileSync } from "node:fs";
 import { seedMany } from "../test/seed.ts";
 
-const axe = createRequire(import.meta.url).resolve("axe-core");
-const SHOTS = process.env.E2E_SHOTS ?? mkdtempSync(join(tmpdir(), "muster-shots-"));
-mkdirSync(SHOTS, { recursive: true });
-let browser: Browser;
-before(async () => { browser = await chromium.launch(); });
-after(async () => { await browser.close(); });
-
-const SIZES = { wide: { width: 1280, height: 800 }, narrow: { width: 880, height: 700 } } as const;
-
-async function open(url: string, o: { size?: keyof typeof SIZES; scheme?: "dark" | "light"; reduce?: boolean; hash?: string } = {}) {
-  const ctx = await browser.newContext({ viewport: SIZES[o.size ?? "wide"], colorScheme: o.scheme ?? "dark", reducedMotion: o.reduce ? "reduce" : "no-preference" });
-  const page = await ctx.newPage();
-  await page.goto(url + (o.hash ?? ""));
-  await page.waitForSelector("main h1");
-  return page;
-}
-const shot = (p: Page, name: string) => p.screenshot({ path: join(SHOTS, `${name}.png`) });
-const merged = (p: Page) => p.locator("#merged").innerText();
-
-async function violations(page: Page) {
-  await page.addScriptTag({ path: axe });
-  const r = await page.evaluate(() => (globalThis as any).axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] }));
-  return r.violations.map((v: any) => `${v.id}: ${v.nodes.map((n: any) => n.target.join(" ")).join(" | ")}`);
-}
-
 // Intent: brief - the window opens on Inbox; flagged one by one, then the ready pile; detail reads as a pull request; only built screens in the sidebar.
 test("inbox opens first with the flagged result, the ready pile and a pull-request-style detail", async () => {
   const { s, done } = await served(8);
   const page = await open(s.url);
   assert.equal(await page.locator("main h1").innerText(), "Inbox");
-  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Team", "Settings"]);
+  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Team", "Spaces", "Settings"]);
   const rows = await page.locator('[role="option"]').allInnerTexts();
   assert.match(rows[0], /Flagged:\s+feat: add feature 3/);
   assert.equal(rows[1], "Ready pile · 7");
@@ -116,8 +90,8 @@ test("tab goes sidebar, list, detail, actions, and focus shows the 2 px blue rin
   }
   const order = seen.filter((v, i) => v !== seen[i - 1]);
   assert.deepEqual(order.slice(0, 3), ["sidebar", "list", "actions"]);
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Tab");
+  // The sidebar's length changes as screens land, so walk to the Approve button by name rather than by count.
+  for (let i = 0; i < 20 && !(await page.evaluate(() => document.activeElement?.textContent?.startsWith("Approve and merge"))); i++) await page.keyboard.press("Tab");
   const ring = await page.evaluate(() => { const c = getComputedStyle(document.activeElement!); return [c.outlineWidth, c.outlineStyle, c.outlineColor]; });
   assert.deepEqual(ring, ["2px", "solid", "rgb(10, 132, 255)"]);
   await shot(page, "focus-ring-1280-dark");
@@ -150,13 +124,13 @@ test("with reduced motion, transitions and animations are off", async () => {
 test("team: columns, filters, empty states", async () => {
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
-  const empty = await startServe({ store, repo: home, home });
+  const empty = await startServe({ store, repo: home, home, github: fakeGithub() });
   let page = await open(empty.url, { hash: "#team" });
   assert.equal(await page.locator("main .empty").innerText(), "No agents yet. Start a mission?");
   await empty.close();
 
   seedMany(store, 30);
-  const s = await startServe({ store, repo: home, home });
+  const s = await startServe({ store, repo: home, home, github: fakeGithub() });
   page = await open(s.url, { hash: "#team" });
   assert.deepEqual(await page.locator("th").allInnerTexts(), ["State", "Job", "Agent", "Project and space", "Cost", "Time"]);
   assert.equal(await page.locator("tbody tr").count(), 30);
@@ -174,7 +148,7 @@ test("team: columns, filters, empty states", async () => {
 
   // Filter that matches nobody: header stays, body is empty.
   store.db.exec("UPDATE tasks SET status='failed', facts=NULL, branch=NULL WHERE status='running'");
-  const s2 = await startServe({ store, repo: home, home });
+  const s2 = await startServe({ store, repo: home, home, github: fakeGithub() });
   page = await open(s2.url, { hash: "#team" });
   await page.getByRole("button", { name: "Running" }).click();
   assert.equal(await page.locator("tbody tr").count(), 0);
@@ -183,7 +157,7 @@ test("team: columns, filters, empty states", async () => {
 
   // Everyone finished: the Inbox's done words replace the table.
   store.db.exec("UPDATE tasks SET status='failed', facts=NULL, branch=NULL");
-  const s3 = await startServe({ store, repo: home, home });
+  const s3 = await startServe({ store, repo: home, home, github: fakeGithub() });
   page = await open(s3.url, { hash: "#team" });
   assert.equal(await page.locator("main .empty").innerText(), "Nothing needs you. Start a mission?");
   await s3.close();
@@ -219,8 +193,8 @@ for (const scheme of ["dark", "light"] as const)
       const home = mkdtempSync(join(tmpdir(), "muster-home-"));
       const store = new Store(join(home, "muster.db"));
       seedMany(store, 40);
-      const s = await startServe({ store, repo: home, home });
-      for (const hash of ["#inbox", "#team", "#settings"]) {
+      const s = await startServe({ store, repo: home, home, github: fakeGithub() });
+      for (const hash of ["#inbox", "#team", "#spaces", "#settings"]) {
         const page = await open(s.url, { scheme, size, hash });
         if (hash === "#inbox") await page.keyboard.press("d");
         if (hash === "#settings") await page.getByLabel("Subscription", { exact: true }).selectOption("Gemini").then(() => page.getByRole("button", { name: "Add subscription" }).click());
@@ -236,7 +210,7 @@ test("200 agents with long unbroken titles: no overflow, every row present, scro
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
   seedMany(store, 200);
-  const s = await startServe({ store, repo: home, home });
+  const s = await startServe({ store, repo: home, home, github: fakeGithub() });
   for (const size of ["wide", "narrow"] as const) {
     let page = await open(s.url, { size, hash: "#team" });
     assert.equal(await page.locator("tbody tr").count(), 200);
@@ -285,7 +259,7 @@ async function scripted(verdict = "Verdict: pass") {
   const slow: Agent = async (c) => (c.role === "merge" ? (await new Promise((ok) => setTimeout(ok, 1200)), agent(c)) : agent(c));
   const id = store.createRun("claude", 2, await currentCommit(fx.dir), ["add feature 1", "add feature 2"]);
   await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, agents: { claude: agent } });
-  const s = await startServe({ store, repo: fx.dir, home, pollMs: 50, agents: { claude: slow } });
+  const s = await startServe({ store, repo: fx.dir, home, pollMs: 50, agents: { claude: slow }, github: fakeGithub() });
   return { fx, store, s, calls, done: async () => { await s.close(); store.close(); } };
 }
 

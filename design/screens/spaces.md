@@ -8,11 +8,11 @@ Closing a space asks to confirm first [A45]
 | State | Answer |
 | --- | --- |
 | ideal | A121 |
-| no results | open |
-| first use | A114 |
+| no results | A169 |
+| first use | A114 (on the Inbox) |
 | loading | A105 |
-| partial | open |
+| partial | A170 |
 | error | error via the Inbox's handling [A138] |
 | offline | offline via the Inbox's handling [A138] |
-| done | open |
-| no access | no access via the Inbox's handling [A138] |
+| done | A171 |
+| no access | A117: full sign-in screen |
