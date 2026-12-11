@@ -151,3 +151,4 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .signin { text-align: left; }
 .firstrun .setup { margin: var(--md) 0 0; }
 .firstrun .setup .bar { margin-top: var(--sm); }
+.confirm.text-first span { flex-basis: 100%; }

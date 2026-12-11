@@ -347,7 +347,7 @@ function renderSpaces() {
     const err = S.errors[`p:${cur.name}`] ? `<p class="err" role="alert">${esc(S.errors[`p:${cur.name}`])}</p>` : "";
     const missing = !cur.setup && cur.slots.some((x) => x.state === "missing");
     const conf = S.closing === cur.name
-      ? `<div class="confirm" role="group" aria-label="Confirm close"><span>Close space ${esc(cur.name)}/${cur.spaces}? Its copy of the project is deleted. Merged work is not touched.</span><button class="glass" data-act="close-yes">Close space</button><button class="glass" data-act="close-no">Keep</button></div>`
+      ? `<div class="confirm text-first" role="group" aria-label="Confirm close"><span>Close space ${esc(cur.name)}/${cur.spaces}? Its copy of the project is deleted. Merged work is not touched.</span><button class="glass" data-act="close-yes">Close space</button><button class="glass" data-act="close-no">Keep</button></div>`
       : `<button class="glass" data-act="close-space"${S.offline || cur.spaces < 2 ? " disabled" : ""}>Close space</button>`;
     body = `<div class="split"><ul class="list panel" role="listbox" aria-label="Projects">${list}</ul>
       <section class="detail panel" aria-label="Project">${cur.setup && !setupDone(cur.setup) ? stepsPanel([cur.setup]) : ""}
