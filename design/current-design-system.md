@@ -10,7 +10,7 @@ Muster is a desktop app (Mac, Windows, Linux). One engineer runs a team of AI co
 - **Designed only**: the screen is specified in `design/screens/*.md` and `design/flows.md` but has no code on `main`.
 - **In flight**: another task is building it now. Its decisions are recorded in the In flight section at the end. Do not treat in-flight items as built.
 
-Built screens: **Inbox**, **Team**, **Spaces**, **Settings**. Designed only: **Proposals**, **Code**, **Planner**, **Ask bar**.
+Built screens: **Inbox**, **Proposals**, **Team**, **Spaces**, **Settings**. Designed only: **Code**, **Planner**, **Ask bar**.
 
 Words in quotes are exact strings in the built UI or the design files.
 
@@ -107,7 +107,7 @@ Built on `main`. Two regions: a sidebar on the left and the page on the right.
 - The page (`main`) fills the rest. It has padding 16 px and a 12 px gap between the heading, banner and content.
 - The app opens on **Inbox** (`#inbox` is the default hash). Each screen is a hash route: `#inbox`, `#team`, `#settings`.
 
-**Designed but not in the sidebar yet:** Proposals, Code and Planner. Spaces is in the sidebar after Team. The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
+**Not in the sidebar yet:** Code. Proposals sits between Inbox and Team (`#proposals`). The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
 
 ---
 
@@ -289,11 +289,11 @@ No keys of its own.
 - Partial (some of a project's spaces ready, some starting): the project shows "2 of 3 spaces ready" and the bar keeps going. Ready spaces take work at once.
 - Done (every space ready): switch to the Inbox at once.
 
-### 3.5 Proposals (designed only)
+### 3.5 Proposals
 
 **Purpose.** Review and annotate mock-ups and architecture proposals from agents, then approve one option. This is the first top task in the design.
 
-**Designed layout.** Options sit side by side: clickable mock-ups, architecture diagrams, or several written options. The layout of Proposals is still open in `DESIGN.md` ("The layout of Proposals and Code"). Do not invent one.
+**Designed layout.** Options sit side by side: clickable mock-ups, architecture diagrams, or several written options. The captain picked the Columns layout [A180]: the proposals list on the left, the options as equal columns on the right.
 
 **Designed elements and behaviour.**
 - The person highlights text, or clicks an element of a mock-up or diagram, to leave a note on it. A clicked element highlights like text.
@@ -355,7 +355,7 @@ Status per step. "Built" means the built window does it today.
 | **No access** | GitHub sign-in expires > full sign-in screen until signed in | Built |
 | **Start a mission** | Planner > goal > jobs split > small mission starts at once, big one waits for approval > one progress bar per mission | Designed only (In flight: MUST-28) |
 | **Ask a question** | ⌘K Ask bar on any screen > answer under the bar | Designed only (In flight: MUST-28) |
-| **Review a proposal** | Notification: proposal ready > Proposals > notes on the option > agent revises ("Revising") > new version side by side > Approve the picked option > stay on Proposals | Designed only |
+| **Review a proposal** | Notification: proposal ready > Proposals > notes on the option > agent revises ("Revising") > new version side by side > Approve the picked option > stay on Proposals | Built |
 | **Read the code** | Inbox result > Open in Code > Code > notes > Send notes back | Designed only |
 | **Destructive confirm** | Drop a result (Inbox, built); close a space (Spaces, built) | Both built |
 | **Merge conflict** | Approve and merge fails on a conflict > the same agent fixes it > if the senior review agrees, the approval stands and the result merges. The person sees no conflict text. | Not built in the UI. In flight: MUST-26. |
@@ -417,7 +417,7 @@ These are differences a builder should know about. They are not decisions.
 - Inbox: the result detail does not add the Why / What changed / Before / After headings itself. It renders the `##` headings the server writes.
 - Team: no Mission column, no "stuck" filter, no progress bar for slow waits over 3 s.
 - Settings: no save-error message on screen; the Spaces section is a read-only list, not the Spaces screen.
-- Sidebar: Proposals, Spaces, Code and Planner are not in the sidebar. Settings sits in the footer, as the design says.
+- Sidebar: Code is not in the sidebar. Settings sits in the footer, as the design says.
 - Under 900 px the built sidebar is always icons only (a CSS media query), which matches the design. The manual collapse toggle works at every width.
 
 ## 8. Sources

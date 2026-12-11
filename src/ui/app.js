@@ -5,6 +5,7 @@ const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const main = $("#main");
 
 const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
+  pp: { sel: null, pick: {}, ver: "new", mode: "notes", screen: {}, compose: null, text: "", draft: {}, ask: null, errors: {} },
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 
@@ -215,6 +216,169 @@ main.addEventListener("toggle", (e) => {
   if (id) e.target.open ? S.open.add(id) : S.open.delete(id);
 }, true);
 
+// ---- proposals ----
+const PSTATE = { ready: "Ready", revising: "Revising", held: "Held", approved: "Approved" };
+const letter = (i) => String.fromCharCode(65 + i);
+
+function diagram(o, noted) {
+  const H = 28, GAP = 20, W = 150;
+  const y = (i) => 8 + i * (H + GAP);
+  const edge = ([a, b]) => {
+    const x = W + 10 + 10 * Math.min(Math.abs(a - b), 4);
+    return `<path d="M${W + 8},${y(a) + H / 2} C${x},${y(a) + H / 2} ${x},${y(b) + H / 2} ${W + 8},${y(b) + H / 2}" marker-end="url(#ah)" />`;
+  };
+  const nodes = o.nodes.map((n, i) => `<g class="node${noted.has(n.label) ? " noted" : ""}" role="button" tabindex="0" data-pel="${i}" data-target="${esc(n.label)}"><rect x="8" y="${y(i)}" width="${W}" height="${H}" rx="6"/><text x="${8 + W / 2}" y="${y(i) + H / 2 + 4}" text-anchor="middle">${esc(n.label.length > 22 ? n.label.slice(0, 21) + "…" : n.label)}</text></g>`).join("");
+  const h = y(o.nodes.length);
+  return `<svg class="diagram" viewBox="0 0 ${W + 70} ${h}" role="group" aria-label="Diagram"><defs><marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" /></marker></defs><g class="edges">${o.edges.map(edge).join("")}</g>${nodes}</svg>`;
+}
+
+// `live` is true only for the newest version: an old one is for comparing, not for notes.
+function optionBody(o, oi, live, noted) {
+  if (o.kind === "diagram") return diagram(o, noted);
+  const key = `${S.pp.sel}:${oi}`;
+  const si = Math.min(S.pp.screen[key] ?? 0, o.screens.length - 1);
+  const scr = o.screens[si];
+  const tabs = o.screens.length > 1 ? `<div class="mock-tabs" role="group" aria-label="Screens">${o.screens.map((s, i) => `<button type="button" class="chip glass" data-pscreen="${oi}:${i}" aria-pressed="${i === si}">${esc(s.name)}</button>`).join("")}</div>` : "";
+  const els = scr.elements.map((e, i) => {
+    const target = `${scr.name} › ${e.label}`;
+    return `<div class="el${noted.has(target) ? " noted" : ""}${e.goTo ? " link" : ""}" role="button" tabindex="${live ? 0 : -1}" data-pel="${i}" data-target="${esc(target)}"${e.goTo ? ` data-goto="${esc(e.goTo)}"` : ""}>${esc(e.label)}${e.goTo ? `<span class="hint"> → ${esc(e.goTo)}</span>` : ""}</div>`;
+  }).join("");
+  return `${tabs}<div class="mock" role="group" aria-label="${esc(scr.name)}">${els}</div>`;
+}
+
+function renderProposals() {
+  const P = S.data.proposals;
+  const pp = S.pp;
+  if (!P.length) {
+    main.innerHTML = `<div class="head"><h1>Proposals</h1></div>${banner()}<div class="empty"><p>No proposals yet. Ask the bar to "Propose …" something.</p></div>`;
+    return;
+  }
+  if (!P.some((p) => p.id === pp.sel)) pp.sel = P.at(-1).id;
+  const p = P.find((x) => x.id === pp.sel);
+  const dis = S.offline ? " disabled" : "";
+  const rows = P.map((x) => `<li role="option" class="row prow" data-pkey="${x.id}" aria-selected="${x.id === pp.sel}" tabindex="${x.id === pp.sel ? 0 : -1}"><span class="ptitle">${esc(x.goal)}</span><span class="muted">${PSTATE[x.state]}</span>${x.state === "revising" ? `<div class="bar" role="img" aria-label="Revising"><i class="b-done" data-since="${x.updated_at}"></i></div>` : ""}</li>`).join("");
+
+  const last = p.versions.length - 1;
+  const mode = p.versions.length > 1 ? pp.ver : "new";
+  const drafts = pp.draft[p.id] ?? [];
+  const notedFor = (oi, v) => new Set([...p.notes.filter((n) => n.version === v), ...(v === last ? drafts : [])].filter((n) => n.option === oi && n.kind === "element").map((n) => n.target));
+  const show = mode === "both" ? [last - 1, last] : [mode === "old" ? last - 1 : last];
+  const cols = p.versions[last].map((_, oi) => {
+    const chosen = pp.pick[p.id] === oi;
+    const panes = show.map((v) => {
+      const o = p.versions[v][oi];
+      return `<div class="pane${v !== last ? " old" : ""}" data-opt="${oi}" data-ver="${v}">${show.length > 1 ? `<p class="muted">${v === last ? "New" : "Old"}</p>` : ""}${show.length > 1 || v === last ? "" : `<p class="muted">Old</p>`}<h4 class="otitle">${esc(o.title)}</h4><p class="muted osum">${esc(o.summary)}</p>${optionBody(o, oi, v === last, notedFor(oi, v))}</div>`;
+    }).join("");
+    return `<fieldset class="opt panel${chosen ? " pick" : ""}${show.length > 1 ? " wide" : ""}"><legend class="vh">Option ${letter(oi)}</legend><label class="choose"><input type="radio" name="opt-${p.id}" value="${oi}"${chosen ? " checked" : ""}${p.state === "approved" || p.state === "revising" ? " disabled" : ""}> Option ${letter(oi)}</label><div class="panes">${panes}</div></fieldset>`;
+  }).join("");
+
+  const chips = (name, items, cur) => `<div class="chips" role="group" aria-label="${name}">${items.map(([v, l]) => `<button type="button" class="chip glass" data-p${name === "View" ? "ver" : "mode"}="${v}" aria-pressed="${cur === v}">${l}</button>`).join("")}</div>`;
+  const tools = `<div class="ptools">${p.versions.length > 1 ? chips("View", [["new", "New"], ["old", "Old"], ["both", "Old and new"]], mode) : ""}${chips("Mode", [["notes", "Notes"], ["try", "Try it"]], pp.mode)}<span class="muted">${pp.mode === "notes" ? "Highlight words or click an element to leave a note." : "Click a linked element to open its screen."}</span></div>`;
+
+  const c = pp.compose;
+  const composer = c && c.id === p.id ? `<div class="note panel pcompose"><label for="pnote">Note on ${c.kind === "text" ? `“${esc(c.target)}”` : esc(c.target)} (option ${letter(c.option)})</label><textarea id="pnote" rows="2">${esc(pp.text)}</textarea><div class="actions"><button class="glass" data-pact="add-note"${pp.text.trim() ? "" : " disabled"}>Add note</button><button class="glass" data-pact="cancel-note">Cancel</button></div></div>` : "";
+  const dl = drafts.length ? `<ul class="pdraft" aria-label="Notes to send">${drafts.map((n, i) => `<li><span><b>${letter(n.option)}</b> ${esc(n.kind === "text" ? `“${n.target}”` : n.target)}: ${esc(n.text)}</span><button class="glass" data-pact="del-note" data-i="${i}" aria-label="Remove note ${i + 1}">Remove</button></li>`).join("")}</ul>` : "";
+
+  const busy = p.state === "revising";
+  const done = p.state === "approved";
+  const picked = pp.pick[p.id];
+  const mission = done && S.data.missions.find((m) => m.id === p.mission_id);
+  const status = busy ? `<div class="pstatus"><div class="bar" role="img" aria-label="Revising"><i class="b-done" data-since="${p.updated_at}"></i></div><p class="counts">Revising · <span data-since-text="${p.updated_at}"></span></p></div>`
+    : done ? `<p class="ok">Approved: ${esc(p.versions.at(-1)[p.picked]?.title ?? "")}. ${mission?.state === "proposed" ? "Its split waits in the Planner for your approval." : "Its jobs are in the Planner."}</p>`
+    : p.state === "held" ? `<p class="muted">Held. Approve it when you're ready.</p>` : "";
+  const ask = pp.ask && pp.ask.id === p.id ? `<div class="panel pick" role="group" aria-label="Pick a project"><p>Which project is this for?</p><p class="why">${esc(pp.ask.why.replace(/^./, (x) => x.toUpperCase()).replace(/\.?$/, "."))}</p><div class="actions">${pp.ask.projects.map((n) => `<button type="button" class="glass chip" data-pproj="${esc(n)}" aria-pressed="${pp.ask.chosen.has(n)}">${esc(n)}</button>`).join("")}<button type="button" class="glass" data-pact="approve-go"${pp.ask.chosen.size ? "" : " disabled"}>Start</button></div></div>` : "";
+  const err = p.error || pp.errors[p.id] ? `<p class="err" role="alert">${esc(pp.errors[p.id] || p.error)}</p>` : "";
+
+  const actions = done ? "" : `<div class="actions"><button class="glass main" data-pact="approve"${picked === undefined || busy || S.offline ? " disabled" : ""}>${picked === undefined ? "Approve" : `Approve ${letter(picked)}`}</button><button class="glass" data-pact="send-notes"${drafts.length && !busy && !S.offline ? "" : " disabled"}>Send notes${drafts.length ? ` · ${drafts.length}` : ""}</button><button class="glass" data-pact="hold"${p.state !== "ready" || S.offline ? " disabled" : ""}>Hold</button>${picked === undefined && !busy ? `<span class="muted">Pick an option to approve it.</span>` : ""}</div>`;
+
+  main.innerHTML = `<div class="head"><h1>Proposals</h1></div>${banner()}
+    <div class="split"><ul class="list panel" role="listbox" aria-label="Proposals">${rows}</ul>
+    <section class="detail panel" aria-label="Proposal"><h2 class="titles">${esc(p.goal)}</h2>${status}${tools}<div class="opts" data-pid="${p.id}" data-mode="${pp.mode}">${cols}</div>${composer}${dl}${ask}${err}${actions}</section></div>`;
+  tickBars();
+}
+
+function tickBars() {
+  document.querySelectorAll("[data-since]").forEach((e) => {
+    const s = (Date.now() - Number(e.dataset.since)) / 1000;
+    // No agent reports its progress, so the bar assumes a minute and stops short of full.
+    e.style.width = `${Math.min(90, (s / 60) * 100)}%`;
+  });
+  document.querySelectorAll("[data-since-text]").forEach((e) => (e.textContent = dur(Date.now() - Number(e.dataset.sinceText))));
+}
+setInterval(tickBars, 1000);
+
+async function proposalAct(act, extra = {}) {
+  const pp = S.pp;
+  const id = pp.sel;
+  delete pp.errors[id];
+  let r;
+  if (act === "hold") r = await post("/api/proposals/hold", { id });
+  else if (act === "send-notes") {
+    r = await post("/api/proposals/revise", { id, notes: pp.draft[id] });
+    if (r && !r.error) delete pp.draft[id];
+  } else {
+    r = await post("/api/proposals/approve", { id, option: pp.pick[id], ...extra });
+    if (r?.kind === "pick") pp.ask = { id, why: r.why, projects: r.projects, chosen: new Set() };
+    else if (r && !r.error) pp.ask = null;
+  }
+  if (!r) return;
+  if (r.error) pp.errors[id] = `${r.error} Try again?`;
+  const st = await fetch("/api/state").then((x) => x.json()).catch(() => null);
+  if (st) S.data = st;
+  render();
+}
+
+main.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-pkey],[data-pact],[data-pel],[data-pscreen],[data-pver],[data-pmode],[data-pproj]");
+  if (!t) return;
+  const pp = S.pp;
+  if (t.dataset.pkey) { pp.sel = Number(t.dataset.pkey); pp.compose = null; pp.ask = null; render(); $(`[data-pkey="${pp.sel}"]`)?.focus(); }
+  else if (t.dataset.pver) { pp.ver = t.dataset.pver; render(); $(`[data-pver="${pp.ver}"]`)?.focus(); }
+  else if (t.dataset.pmode) { pp.mode = t.dataset.pmode; render(); $(`[data-pmode="${pp.mode}"]`)?.focus(); }
+  else if (t.dataset.pscreen) { const [o, i] = t.dataset.pscreen.split(":"); pp.screen[`${pp.sel}:${o}`] = Number(i); render(); $(`[data-pscreen="${t.dataset.pscreen}"]`)?.focus(); }
+  else if (t.dataset.pproj) { const c = pp.ask.chosen; c.has(t.dataset.pproj) ? c.delete(t.dataset.pproj) : c.add(t.dataset.pproj); render(); $(`[data-pproj="${CSS.escape(t.dataset.pproj)}"]`)?.focus(); }
+  else if (t.dataset.pel !== undefined) {
+    const pane = t.closest(".pane");
+    if (!pane || Number(pane.dataset.ver) !== S.data.proposals.find((x) => x.id === pp.sel).versions.length - 1) return;
+    const o = Number(pane.dataset.opt);
+    if (pp.mode === "try") {
+      if (!t.dataset.goto) return;
+      const scr = S.data.proposals.find((x) => x.id === pp.sel).versions.at(-1)[o].screens;
+      pp.screen[`${pp.sel}:${o}`] = Math.max(0, scr.findIndex((s) => s.name === t.dataset.goto));
+      render();
+    } else if (!String(getSelection())) { pp.compose = { id: pp.sel, option: o, kind: "element", target: t.dataset.target }; pp.text = ""; render(); $("#pnote")?.focus(); }
+  } else if (t.dataset.pact === "add-note") {
+    (pp.draft[pp.sel] ??= []).push({ option: pp.compose.option, kind: pp.compose.kind, target: pp.compose.target, text: pp.text.trim() });
+    pp.compose = null; pp.text = ""; render();
+  } else if (t.dataset.pact === "cancel-note") { pp.compose = null; pp.text = ""; render(); }
+  else if (t.dataset.pact === "del-note") { pp.draft[pp.sel].splice(Number(t.dataset.i), 1); render(); }
+  else if (t.dataset.pact === "approve-go") proposalAct("approve", { projects: [...pp.ask.chosen] });
+  else if (t.dataset.pact) proposalAct(t.dataset.pact);
+});
+// Highlighting words in a live option opens a note on them, as clicking an element does [A130].
+main.addEventListener("mouseup", () => {
+  const sel = getSelection();
+  const text = String(sel).trim();
+  const pane = sel?.anchorNode?.parentElement?.closest(".pane");
+  const pp = S.pp;
+  if (!text || !pane || S.data?.proposals === undefined || screen() !== "proposals" || pp.mode !== "notes") return;
+  if (pane.closest(".opts") !== sel.focusNode?.parentElement?.closest(".opts")) return;
+  const p = S.data.proposals.find((x) => x.id === pp.sel);
+  if (!p || Number(pane.dataset.ver) !== p.versions.length - 1 || p.state === "revising" || p.state === "approved") return;
+  pp.compose = { id: pp.sel, option: Number(pane.dataset.opt), kind: "text", target: text.slice(0, 300) };
+  pp.text = "";
+  render();
+  $("#pnote")?.focus();
+});
+main.addEventListener("keydown", (e) => {
+  const t = e.target.closest?.("[data-pel]");
+  if (t && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); t.dispatchEvent(new MouseEvent("click", { bubbles: true })); }
+});
+main.addEventListener("change", (e) => {
+  if (e.target.name?.startsWith("opt-")) { S.pp.pick[S.pp.sel] = Number(e.target.value); render(); document.querySelector(`input[name="${e.target.name}"][value="${e.target.value}"]`)?.focus(); }
+});
+main.addEventListener("input", (e) => { if (e.target.id === "pnote") { S.pp.text = e.target.value; const b = $('[data-pact="add-note"]'); if (b) b.disabled = !S.pp.text.trim(); } });
+
 // ---- ask bar ----
 const askIn = $("#ask-text");
 const askOut = $("#ask-out");
@@ -240,6 +404,12 @@ async function ask(projects) {
   else if (r.error) S.ask.error = `${r.error} Try again?`;
   else if (r.kind === "answer") S.ask.answer = r.text;
   else if (r.kind === "pick") S.ask.pick = r;
+  else if (r.kind === "proposal") {
+    askIn.value = "";
+    S.ask = { chosen: new Set() };
+    S.pp.sel = r.proposal;
+    location.hash = "#proposals";
+  }
   else {
     askIn.value = "";
     S.ask = { chosen: new Set() };
@@ -462,8 +632,10 @@ function render() {
   document.querySelectorAll(".side a").forEach((a) => (a.dataset.screen === sc ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   const n = S.data.inbox.flagged.length;
   $("#n-inbox").textContent = n ? String(n) : "";
+  const np = S.data.proposals.filter((x) => x.state === "ready").length;
+  $("#n-proposals").textContent = np ? String(np) : "";
   $("#merged").textContent = String(S.data.inbox.mergedToday);
-  ({ inbox: renderInbox, team: renderTeam, planner: renderPlanner, spaces: renderSpaces, settings: renderSettings }[sc] ?? renderInbox)();
+  ({ inbox: renderInbox, team: renderTeam, proposals: renderProposals, planner: renderPlanner, spaces: renderSpaces, settings: renderSettings }[sc] ?? renderInbox)();
   if (keep) {
     const el = document.getElementById(keep) ?? $(`[data-key="${keep}"]`) ?? $(`[data-filter="${keep}"]`) ?? $(`[data-proj="${keep}"]`);
     el?.focus();

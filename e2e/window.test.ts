@@ -18,7 +18,7 @@ test("inbox opens first with the flagged result, the ready pile and a pull-reque
   const { s, done } = await served(8);
   const page = await open(s.url);
   assert.equal(await page.locator("main h1").innerText(), "Inbox");
-  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Team", "Planner", "Spaces", "Settings"]);
+  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Proposals", "Team", "Planner", "Spaces", "Settings"]);
   const rows = await page.locator('[role="option"]').allInnerTexts();
   assert.match(rows[0], /Flagged:\s+feat: add feature 3/);
   assert.equal(rows[1], "Ready pile · 7");
@@ -84,7 +84,7 @@ test("tab goes sidebar, list, detail, actions, and focus shows the 2 px blue rin
   const { s, done } = await served(4);
   const page = await open(s.url);
   const seen: string[] = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     await page.keyboard.press("Tab");
     seen.push(await page.evaluate(() => { const e = document.activeElement!; return e.closest("nav") ? "sidebar" : e.closest(".list") ? "list" : e.closest(".detail") ? (e.closest(".actions") ? "actions" : "detail") : "other"; }));
   }
