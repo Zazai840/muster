@@ -80,7 +80,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     try {
       await deleteBranch(repo, branch);
       const cfg = await loadConfig(repo, run.base);
-      const rules = run.agent === "gemini" ? ((await fileAtCommit(repo, run.base, "AGENTS.md")) ?? (await fileAtCommit(repo, run.base, "CLAUDE.md"))) ?? undefined : undefined;
+      // Codex reads AGENTS.md itself; the Claude SDK and Gemini read neither AGENTS.md nor CLAUDE.md.
+      const agentsMd = await fileAtCommit(repo, run.base, "AGENTS.md");
+      const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
+      const rules = (run.agent === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
       const bar = BAR[t.level];
 
       // Held-out tests: a tester agent writes them from the brief alone, in a space the code agent never sees.
@@ -102,17 +105,19 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       let res!: AgentResult;
       let feedback: { rate: number } | undefined;
       for (let round = 1; round <= ROUNDS; round++) {
+        // Shell runs resolve on abort instead of throwing, so a kill must be noticed here.
+        ac.signal.throwIfAborted();
         const prompt = buildPrompt({ brief: t.goal, level: t.level, rules, heldOut: heldFiles.size > 0, feedback });
         res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid });
         if (!heldFiles.size) break;
         const r = await runHeldOut(heldFiles, cfg.testCommand!, space.path, ac.signal, onPid);
+        ac.signal.throwIfAborted();
         const passed = r.rate >= bar;
         heldOut = { state: passed ? "passed" : "failed", rate: r.rate, bar, rounds: round, ...(r.how === "exit code" && { reason: "runner printed no counts; scored by exit code" }) };
         if (passed) break;
         feedback = { rate: r.rate };
       }
 
-      const gate = await runGate(cfg, space.path, ac.signal, onPid);
       const changed = await space.changes(run.base);
       const tests = {
         added: changed.filter((c) => c.status === "A" && isTestPath(c.path)).map((c) => c.path),
@@ -120,8 +125,11 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         deleted: changed.filter((c) => c.status === "D" && isTestPath(c.path)).map((c) => c.path),
       };
       const report = parseReport(res.summary);
-      const facts: Facts = { gate, tests, heldOut, report };
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
+      // After the commit, so whatever the gate writes stays out of the branch and the tests fact.
+      const gate = await runGate(cfg, space.path, ac.signal, onPid);
+      ac.signal.throwIfAborted();
+      const facts: Facts = { gate, tests, heldOut, report };
       store.update(t.id, {
         status: "done",
         branch: committed ? branch : null,
@@ -148,6 +156,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         finished_at: Date.now(),
       });
       store.event(t.id, killed ? "killed" : "failed", killed ? undefined : { error: String((e as Error).message) });
+      if (killed) await deleteBranch(repo, branch);
     } finally {
       controllers.delete(t.id);
       await space?.destroy().catch(() => {});

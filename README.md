@@ -18,11 +18,11 @@ Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) an
 ## Rigour levels
 
 Every task has a level: `quick:`, `default:` or `careful:` at the start of its goal line, else `--rigor`, else Default.
-`muster status` shows it. Muster's own process text for the level (`process/*.md`) follows the goal in the agent's prompt; Gemini, which does not read the repo's `AGENTS.md`, gets that file in the prompt too, and the repo's rules win where they differ.
+`muster status` shows it. Muster's own process text for the level (`process/*.md`) follows the goal in the agent's prompt; Agents that do not read the repo's rules themselves (Claude through the SDK, Gemini; Codex only when the repo has just a `CLAUDE.md`) get `AGENTS.md`, else `CLAUDE.md`, in the prompt too, and the repo's rules win where they differ.
 
 After the agent, Muster records these facts itself (shown under each task in `muster status`):
 
-- **gate**: the `gate` command in a committed `muster.json`, else `npm test` when `package.json` has a test script, else `no gate` (never a pass). Both are read at the run's base commit, so an agent cannot change them. The gate runs in the space after the agent, so a repo that needs an install puts it in the command (`npm ci && npm test`).
+- **gate**: the `gate` command in a committed `muster.json`, else `npm test` when `package.json` has a test script, else `no gate` (never a pass). Both are read at the run's base commit, so the command is fixed, but the scripts `npm test` runs come from the agent's work. The gate runs in the space after the agent, so a repo that needs an install puts it in the command (`npm ci && npm test`).
 - **tests**: test files the change adds, edits or deletes.
 - **held-out tests**: with `testCommand` in `muster.json` (a command that takes test files as arguments, e.g. `node --test`), a tester agent writes tests from the goal alone in its own space; the coding agent never sees them. Muster runs them on the result and tells the coder only the pass percentage, up to 3 rounds. The bar is 70% Quick, 80% Default, 90% Careful. Without `testCommand`, no tester runs and the fact reads `not run`. Counts come from the runner's `pass`/`fail` summary lines; a runner that prints none is scored by exit code.
 - **report**: the agent's five-heading report (Intent, What changed, Verified, Risk, Not done) and its conventional commit title, which becomes the commit subject; `no report` when missing.

@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import type { Agent, AgentCtx } from "../src/agents.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
-import { runFleet } from "../src/fleet.ts";
+import { killTask, runFleet } from "../src/fleet.ts";
 import type { Facts } from "../src/checks.ts";
 import { fixtureRepo, muster, finish } from "./helpers.ts";
 
@@ -44,16 +44,22 @@ test("muster status shows each task's level: line prefix, else --rigor, else def
 });
 
 // Intent: brief - Muster's process text per level in the prompt; agents that don't read AGENTS.md get it too.
-test("each agent gets its level's text; only gemini also gets the repo's AGENTS.md", async () => {
+test("each agent gets its level's text; the repo's rules go to every agent that does not read them itself", async () => {
   const seen: string[] = [];
   const agent: Agent = async (c) => (seen.push(c.goal), { summary: "", ...usage });
-  await runWith({ "AGENTS.md": "RULE: tabs only" }, ["careful: one"], agent, "gemini");
-  await runWith({ "AGENTS.md": "RULE: tabs only" }, ["quick: two"], agent, "claude");
+  const both = { "AGENTS.md": "RULE: tabs only", "CLAUDE.md": "RULE: claude file" };
+  await runWith(both, ["careful: one"], agent, "gemini");
+  await runWith(both, ["quick: two"], agent, "claude");
+  await runWith(both, ["three"], agent, "codex");
+  await runWith({ "CLAUDE.md": "RULE: claude file" }, ["four"], agent, "codex");
   assert.match(seen[0], /^one\n/);
   assert.match(seen[0], /Level: Careful/);
   assert.match(seen[0], /RULE: tabs only/);
   assert.match(seen[1], /Level: Quick/);
-  assert.doesNotMatch(seen[1], /RULE: tabs only|Level: Careful/);
+  assert.match(seen[1], /RULE: tabs only/);
+  assert.doesNotMatch(seen[1], /Level: Careful/);
+  assert.doesNotMatch(seen[2], /RULE:/, "codex reads AGENTS.md itself");
+  assert.match(seen[3], /RULE: claude file/, "codex does not read CLAUDE.md");
 });
 
 // Intent: brief - gate result from muster.json or npm test; a missing gate is never a pass.
@@ -113,7 +119,7 @@ test("a code agent below the bar is told only the percentage, retries, and passe
   assert.doesNotMatch(prompts[1], /a\.txt exists|held\.test/);
   const files = r.fx.git("ls-tree", "-r", "--name-only", r.tasks[0].branch!).split("\n");
   assert.deepEqual(files.filter((f) => /held|leak/.test(f)), []);
-  assert.equal(r.tasks[0].cost_usd, 0.30000000000000004, "tester and both code rounds are summed");
+  assert.ok(Math.abs(r.tasks[0].cost_usd! - 0.3) < 1e-9, "tester and both code rounds are summed");
   assert.equal(r.fx.git("log", "-1", "--format=%s", r.tasks[0].branch!).trim(), "feat: add it");
 });
 
@@ -157,4 +163,64 @@ test("the fake agent end to end: status prints gate, tests, held-out and report 
   const r = await finish(muster(fx.dir, ["run", join(fx.dir, "goals.txt"), "--agent", "fake"]));
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /gate: passed \| tests \+0 ~0 -0 \| held-out: passed 100% of 80% bar, 1 round \| report: ok \| feat: add add-a-thing\.txt/);
+});
+
+// Intent: review F1 - muster kill must stop a task during the held-out run and the gate, not only during an agent.
+async function killWhen(files: Record<string, string>, agent: Agent, ready: (store: Store, id: number) => boolean) {
+  const fx = fixtureRepo([], files);
+  const store = new Store(join(fx.dir, ".muster", "muster.db"));
+  const id = store.createRun("claude", 1, await currentCommit(fx.dir), ["do it"]);
+  const done = runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent });
+  for (let i = 0; i < 100 && !ready(store, id); i++) await new Promise((r) => setTimeout(r, 50));
+  killTask(store, store.tasks(id)[0].id);
+  await done;
+  return { fx, task: store.tasks(id)[0] };
+}
+const inShell = (store: Store, id: number) => store.tasks(id)[0].agent_pid !== null && Date.now() - (store.tasks(id)[0].started_at ?? 0) > 500;
+
+test("a kill during the held-out run ends the task killed without another agent round", async () => {
+  let codeCalls = 0;
+  const agent: Agent = async (c) => {
+    if (c.role === "tests") return write(c.cwd, "test/held.test.mjs", "x"), { summary: "", ...usage };
+    codeCalls++;
+    return { summary: REPORT, ...usage };
+  };
+  const { task } = await killWhen({ "muster.json": '{"testCommand":"sleep 30; true"}' }, agent, inShell);
+  assert.equal(task.status, "killed");
+  assert.equal(codeCalls, 1);
+});
+
+test("a kill during the gate ends the task killed with no branch left behind", async () => {
+  const agent: Agent = async (c) => (write(c.cwd, "f.txt", "f"), { summary: REPORT, ...usage });
+  const { fx, task } = await killWhen({ "muster.json": '{"gate":"sleep 30"}' }, agent, inShell);
+  assert.equal(task.status, "killed");
+  assert.deepEqual(fx.branches(), []);
+});
+
+// Intent: review F2 - files the gate or the held-out runner write never reach the commit or the next round.
+test("gate output and held-out runner leftovers stay out of the commit and the next round", async () => {
+  const seenByCoder: boolean[] = [];
+  let round = 0;
+  const agent: Agent = async (c) => {
+    if (c.role === "tests") return write(c.cwd, "test/held.test.mjs", held("a.txt", "b.txt")), { summary: "", ...usage };
+    seenByCoder.push(existsSync(join(c.cwd, "runner-cache.tmp")));
+    write(c.cwd, "a.txt", "a");
+    if (++round >= 2) write(c.cwd, "b.txt", "b");
+    return { summary: REPORT, ...usage };
+  };
+  const cfg = { gate: "touch gate-out.txt", testCommand: "touch runner-cache.tmp; node --test" };
+  const r = await runWith({ "muster.json": JSON.stringify(cfg) }, ["default: make a and b"], agent);
+  assert.deepEqual(seenByCoder, [false, false]);
+  const files = r.fx.git("ls-tree", "-r", "--name-only", r.tasks[0].branch!).split("\n");
+  assert.deepEqual(files.filter((f) => /gate-out|runner-cache/.test(f)), []);
+  assert.deepEqual(r.facts[0].tests, { added: [], edited: [], deleted: [] });
+});
+
+// Intent: review F4 - prose in a report never becomes the commit subject.
+test("a Title: line wins and prose lines with a capitalised type are ignored", async () => {
+  const body = "## Intent\ni\n## What changed\nc\n## Verified\nTest: ran npm test\n## Risk\nlow\n## Not done\nn";
+  const a = await runWith({}, ["x"], async (c) => (write(c.cwd, "f", "f"), { summary: `${body}\nFix: something else\nTitle: fix(a): the real one`, ...usage }));
+  assert.equal(a.fx.git("log", "-1", "--format=%s", a.tasks[0].branch!).trim(), "fix(a): the real one");
+  const b = await runWith({}, ["x"], async (c) => (write(c.cwd, "f", "f"), { summary: body, ...usage }));
+  assert.equal(b.fx.git("log", "-1", "--format=%s", b.tasks[0].branch!).trim(), "muster: x");
 });

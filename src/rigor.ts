@@ -59,11 +59,14 @@ export interface Report {
   missing?: string[];
 }
 
-const TITLE = /^(?:title\s*:\s*)?((?:feat|fix|chore|test|refactor|docs|perf)(?:\([^)\n]+\))?!?: \S.*)$/im;
+const TITLE_BODY = "(?:feat|fix|chore|test|refactor|docs|perf)(?:\\([^)\\n]+\\))?!?: \\S.*";
+// The `Title:` line wins; a bare line is a fallback and, like the type words, must be lowercase so prose such as "Test: ran it" never matches.
+const TITLED = new RegExp(`^[Tt]itle\\s*:\\s*(${TITLE_BODY})$`, "m");
+const BARE = new RegExp(`^(${TITLE_BODY})$`, "m");
 
 /** Reads a heading as `## X`, `**X**` or `X:` on its own line. */
 export function parseReport(summary: string): Report {
-  const title = TITLE.exec(summary)?.[1].trim();
+  const title = (TITLED.exec(summary) ?? BARE.exec(summary))?.[1].trim();
   const missing = REPORT_HEADINGS.filter(
     (h) => !new RegExp(`^\\s*(?:#{1,6}\\s*|\\*\\*|__)?${h}(?:\\*\\*|__)?\\s*:?\\s*$`, "im").test(summary),
   );

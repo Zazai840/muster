@@ -1,13 +1,9 @@
-import { spawn } from "node:child_process";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { killGroup } from "./proc.ts";
 import { passRate, type Report } from "./rigor.ts";
 import { fileAtCommit } from "./space.ts";
-
-const sh = promisify(execFile);
 
 /** What a repo commits in muster.json. Read at the run's base commit, never from an agent's space. */
 export interface Config {
@@ -17,11 +13,11 @@ export interface Config {
   testCommand?: string;
 }
 
-export async function loadConfig(repo: string, base: string): Promise<Config & { gateFrom?: string }> {
+export async function loadConfig(repo: string, base: string): Promise<Config> {
   const cfg: Config = JSON.parse((await fileAtCommit(repo, base, "muster.json")) ?? "{}");
-  if (cfg.gate) return { ...cfg, gateFrom: "muster.json" };
+  if (cfg.gate) return cfg;
   const pkg = JSON.parse((await fileAtCommit(repo, base, "package.json")) ?? "{}");
-  return pkg.scripts?.test ? { ...cfg, gate: "npm test", gateFrom: "package.json" } : cfg;
+  return pkg.scripts?.test ? { ...cfg, gate: "npm test" } : cfg;
 }
 
 export interface ShellResult {
@@ -79,6 +75,8 @@ export async function runHeldOut(
   signal: AbortSignal,
   onPid: (pid: number) => void,
 ): Promise<{ rate: number; how: "counts" | "exit code" }> {
+  const untracked = () => execFileSync("git", ["ls-files", "--others", "--exclude-standard"], { cwd, encoding: "utf8" }).split("\n").filter(Boolean);
+  const leftBefore = new Set(untracked());
   const before = new Map<string, Buffer | null>();
   for (const [p, data] of files) {
     const f = join(cwd, p);
@@ -93,6 +91,8 @@ export async function runHeldOut(
     return rate === null ? { rate: r.code === 0 ? 1 : 0, how: "exit code" } : { rate, how: "counts" };
   } finally {
     for (const [p, old] of before) old ? writeFileSync(join(cwd, p), old) : rmSync(join(cwd, p), { force: true });
+    // Caches and snapshots the runner wrote must not reach the next round's agent or the commit.
+    for (const p of untracked()) if (!leftBefore.has(p)) rmSync(join(cwd, p), { force: true });
   }
 }
 
