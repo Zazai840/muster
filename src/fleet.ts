@@ -1,7 +1,11 @@
 import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { deleteBranch, type SpaceProvider } from "./space.ts";
+import { deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
+import { BAR, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 export interface FleetOptions {
   store: Store;
@@ -10,6 +14,11 @@ export interface FleetOptions {
   agent?: Agent;
   repo: string;
 }
+
+/** Most code-agent attempts per task to reach the held-out bar. */
+const ROUNDS = 3;
+
+const sum = (a: number | null, b: number | null | undefined) => (a === null && (b ?? null) === null ? null : (a ?? 0) + (b ?? 0));
 
 export const branchFor = (t: Pick<Task, "id" | "run_id">) => `muster/r${t.run_id}-t${t.id}`;
 
@@ -50,45 +59,104 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     controllers.set(t.id, ac);
     const branch = branchFor(t);
     store.event(t.id, "started", { attempt: t.attempt });
-    let space;
-    let res: AgentResult | undefined;
+    let space: Space | undefined;
+    const total: AgentResult = { summary: "", costUsd: null, inputTokens: null, outputTokens: null };
+    const spend = (u: Partial<AgentResult> = {}) => {
+      total.costUsd = sum(total.costUsd, u.costUsd);
+      total.inputTokens = sum(total.inputTokens, u.inputTokens);
+      total.outputTokens = sum(total.outputTokens, u.outputTokens);
+    };
+    const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
+    const call = async (ctx: Parameters<Agent>[0]) => {
+      try {
+        const r = await agent(ctx);
+        spend(r);
+        return r;
+      } catch (e) {
+        if (e instanceof AgentError) spend(e.usage);
+        throw e;
+      }
+    };
     try {
       await deleteBranch(repo, branch);
+      const cfg = await loadConfig(repo, run.base);
+      // Codex reads AGENTS.md itself; the Claude SDK and Gemini read neither AGENTS.md nor CLAUDE.md.
+      const agentsMd = await fileAtCommit(repo, run.base, "AGENTS.md");
+      const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
+      const rules = (run.agent === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
+      const bar = BAR[t.level];
+
+      // Held-out tests: a tester agent writes them from the brief alone, in a space the code agent never sees.
+      const heldFiles = new Map<string, Buffer>();
+      let heldOut: HeldOutFact = { state: "not run", reason: "no testCommand in muster.json" };
+      if (cfg.testCommand) {
+        const tspace = await provider.create(t.id, run.base, "-tests");
+        try {
+          await call({ goal: buildTesterPrompt(t.goal), brief: t.goal, role: "tests", cwd: tspace.path, signal: ac.signal, isolated: tspace.isolated, onPid });
+          for (const c of await tspace.changes(run.base))
+            if (c.status !== "D" && isTestPath(c.path)) heldFiles.set(c.path, readFileSync(join(tspace.path, c.path)));
+        } finally {
+          await tspace.destroy().catch(() => {});
+        }
+        if (!heldFiles.size) heldOut = { state: "not run", reason: "the tester agent wrote no tests" };
+      }
+
       space = await provider.create(t.id, run.base);
-      res = await agent({
-        goal: t.goal,
-        cwd: space.path,
-        signal: ac.signal,
-        isolated: space.isolated,
-        onPid: (pid) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) }),
-      });
-      const committed = await space.commit(branch, `muster: ${t.goal.slice(0, 60)}`);
+      let res!: AgentResult;
+      let feedback: { rate: number } | undefined;
+      for (let round = 1; round <= ROUNDS; round++) {
+        // Shell runs resolve on abort instead of throwing, so a kill must be noticed here.
+        ac.signal.throwIfAborted();
+        const prompt = buildPrompt({ brief: t.goal, level: t.level, rules, heldOut: heldFiles.size > 0, feedback });
+        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid });
+        if (!heldFiles.size) break;
+        const r = await runHeldOut(heldFiles, cfg.testCommand!, space.path, ac.signal, onPid);
+        ac.signal.throwIfAborted();
+        const passed = r.rate >= bar;
+        heldOut = { state: passed ? "passed" : "failed", rate: r.rate, bar, rounds: round, ...(r.how === "exit code" && { reason: "runner printed no counts; scored by exit code" }) };
+        if (passed) break;
+        feedback = { rate: r.rate };
+      }
+
+      const changed = await space.changes(run.base);
+      const tests = {
+        added: changed.filter((c) => c.status === "A" && isTestPath(c.path)).map((c) => c.path),
+        edited: changed.filter((c) => c.status === "M" && isTestPath(c.path)).map((c) => c.path),
+        deleted: changed.filter((c) => c.status === "D" && isTestPath(c.path)).map((c) => c.path),
+      };
+      const report = parseReport(res.summary);
+      const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
+      // After the commit, so whatever the gate writes stays out of the branch and the tests fact.
+      const gate = await runGate(cfg, space.path, ac.signal, onPid);
+      ac.signal.throwIfAborted();
+      const facts: Facts = { gate, tests, heldOut, report };
       store.update(t.id, {
         status: "done",
         branch: committed ? branch : null,
         result: res.summary,
-        cost_usd: res.costUsd,
-        input_tokens: res.inputTokens,
-        output_tokens: res.outputTokens,
+        facts: JSON.stringify(facts),
+        cost_usd: total.costUsd,
+        input_tokens: total.inputTokens,
+        output_tokens: total.outputTokens,
         agent_pid: null,
         agent_started: null,
         finished_at: Date.now(),
       });
       store.event(t.id, committed ? "done" : "done-no-changes");
     } catch (e) {
-      const usage = e instanceof AgentError ? e.usage : res ?? {};
       const killed = ac.signal.aborted || store.task(t.id)?.kill_requested;
       store.update(t.id, {
         status: killed ? "killed" : "failed",
         error: killed ? null : String((e as Error).message),
-        cost_usd: usage.costUsd ?? null,
-        input_tokens: usage.inputTokens ?? null,
-        output_tokens: usage.outputTokens ?? null,
+        cost_usd: total.costUsd,
+        input_tokens: total.inputTokens,
+        output_tokens: total.outputTokens,
         agent_pid: null,
         agent_started: null,
         finished_at: Date.now(),
       });
       store.event(t.id, killed ? "killed" : "failed", killed ? undefined : { error: String((e as Error).message) });
+      if (killed) await deleteBranch(repo, branch);
     } finally {
       controllers.delete(t.id);
       await space?.destroy().catch(() => {});

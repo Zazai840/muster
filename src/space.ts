@@ -10,13 +10,16 @@ export interface Space {
   path: string;
   /** True when the agent cannot reach the engineer's machine; gates permissive agent modes. */
   isolated: boolean;
+  /** Files changed against `base`, staged first so new files count. Renames show as a delete plus an add. */
+  changes(base: string): Promise<{ status: "A" | "M" | "D"; path: string }[]>;
   /** Commits whatever the agent changed on `branch`. Returns false when nothing changed. */
   commit(branch: string, message: string): Promise<boolean>;
   destroy(): Promise<void>;
 }
 
 export interface SpaceProvider {
-  create(taskId: number, base: string): Promise<Space>;
+  /** `label` lets one task hold more than one space (the held-out tester gets its own). */
+  create(taskId: number, base: string, label?: string): Promise<Space>;
 }
 
 const git = (cwd: string, ...args: string[]) =>
@@ -38,8 +41,8 @@ export class LocalProvider implements SpaceProvider {
     return next;
   }
 
-  async create(taskId: number, base: string): Promise<Space> {
-    const path = join(this.repo, ".muster", "spaces", `t${taskId}`);
+  async create(taskId: number, base: string, label = ""): Promise<Space> {
+    const path = join(this.repo, ".muster", "spaces", `t${taskId}${label}`);
     mkdirSync(join(this.repo, ".muster", "spaces"), { recursive: true });
     await this.serial(async () => {
       await removeWorktree(this.repo, path);
@@ -50,6 +53,11 @@ export class LocalProvider implements SpaceProvider {
     return {
       path,
       isolated: false,
+      async changes(base) {
+        await git(path, "add", "-A");
+        const { stdout } = await git(path, "-c", "core.quotePath=false", "diff", "--cached", "--name-status", "--no-renames", base);
+        return stdout.split("\n").filter(Boolean).map((l) => ({ status: l[0] as "A" | "M" | "D", path: l.slice(2) }));
+      },
       async commit(branch, message) {
         await git(path, "add", "-A");
         const { stdout } = await git(path, "status", "--porcelain");
@@ -74,4 +82,9 @@ export async function deleteBranch(repo: string, branch: string) {
 
 export async function currentCommit(repo: string): Promise<string> {
   return (await git(repo, "rev-parse", "HEAD")).stdout.trim();
+}
+
+/** A file's text at a commit, or null when it does not exist there. */
+export async function fileAtCommit(repo: string, commit: string, file: string): Promise<string | null> {
+  return git(repo, "show", `${commit}:${file}`).then((r) => r.stdout, () => null);
 }

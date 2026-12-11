@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { procStart } from "./proc.ts";
+import { parseGoalLine, type Level } from "./rigor.ts";
 
 export type Status = "pending" | "running" | "done" | "failed" | "killed";
 
@@ -9,6 +10,9 @@ export interface Task {
   id: number;
   run_id: number;
   goal: string;
+  level: Level;
+  /** JSON of Facts: what Muster itself recorded about the work. */
+  facts: string | null;
   status: Status;
   branch: string | null;
   attempt: number;
@@ -39,6 +43,7 @@ CREATE TABLE IF NOT EXISTS runs (
   base TEXT NOT NULL, pid INTEGER, pid_started TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES runs(id), goal TEXT NOT NULL,
+  level TEXT NOT NULL DEFAULT 'default', facts TEXT,
   status TEXT NOT NULL DEFAULT 'pending', branch TEXT, attempt INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER, result TEXT, error TEXT,
   agent_pid INTEGER, agent_started TEXT, kill_requested INTEGER NOT NULL DEFAULT 0, started_at INTEGER, finished_at INTEGER);
@@ -55,16 +60,24 @@ export class Store {
     // WAL + busy timeout let `status` and `kill` run from other processes while a run writes.
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
     this.db.exec(SCHEMA);
+    // Databases made before rigour levels lack these columns.
+    const cols = (this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes("level")) this.db.exec("ALTER TABLE tasks ADD COLUMN level TEXT NOT NULL DEFAULT 'default'");
+    if (!cols.includes("facts")) this.db.exec("ALTER TABLE tasks ADD COLUMN facts TEXT");
   }
 
-  createRun(agent: string, concurrency: number, base: string, goals: string[]): number {
+  /** Each goal line may start `quick:`, `default:` or `careful:`; otherwise it takes `level`. */
+  createRun(agent: string, concurrency: number, base: string, goals: string[], level: Level = "default"): number {
     const now = Date.now();
     const run = this.db
       .prepare("INSERT INTO runs (agent, concurrency, base, pid, pid_started, created_at) VALUES (?,?,?,?,?,?)")
       .run(agent, concurrency, base, process.pid, procStart(process.pid), now);
     const runId = Number(run.lastInsertRowid);
-    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal) VALUES (?,?)");
-    for (const g of goals) ins.run(runId, g);
+    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level) VALUES (?,?,?)");
+    for (const line of goals) {
+      const g = parseGoalLine(line, level);
+      ins.run(runId, g.goal, g.level);
+    }
     return runId;
   }
 

@@ -1,19 +1,26 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+
+// Under `node --test` this makes nested runners print machine format instead of the pass/fail summary Muster reads.
+delete process.env.NODE_TEST_CONTEXT;
 
 const BIN = join(import.meta.dirname, "..", "bin", "muster");
 
-export function fixtureRepo(goals: string[]) {
+export function fixtureRepo(goals: string[], files: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "muster-"));
   const g = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir });
   g("init", "-q", "-b", "main");
   writeFileSync(join(dir, "README.md"), "fixture\n");
+  for (const [name, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), body);
+  }
   g("add", "-A");
   g("commit", "-qm", "init");
   writeFileSync(join(dir, "goals.txt"), goals.join("\n") + "\n");
-  return { dir, branches: () => g("branch", "--list", "muster/*").toString().split("\n").map((s) => s.trim()).filter(Boolean) };
+  return { dir, git: (...a: string[]) => g(...a).toString(), branches: () => g("branch", "--list", "muster/*").toString().split("\n").map((s) => s.trim()).filter(Boolean) };
 }
 
 export const goals = (n: number) => Array.from({ length: n }, (_, i) => `add feature number ${i + 1}`);
