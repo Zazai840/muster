@@ -183,3 +183,37 @@ test("muster run records each task's project and base; status shows both and the
   const o = await finish(muster(lone.dir, ["run", join(lone.dir, "goals.txt"), "--agent", "fake", "--concurrency", "3"], { MUSTER_HOME: home }));
   assert.match(o.out, new RegExp(`${lone.dir.split("/").pop()}: 0 of 3 spaces busy`));
 });
+
+// Intent: MUST-8 - "a task starts only when its project has a free space": for any order of starts and
+// finishes, no project ever holds more tasks than its spaces, and no two hold the same numbered space.
+test("property: claims never exceed a project's spaces or share a numbered space (seeded, 300 sequences)", async () => {
+  const fx = fixtureRepo([]);
+  let seed = 20260612;
+  // High bits only: the low bit of this generator alternates 0,1,0,1.
+  const rnd = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 16) % n;
+  const base = await currentCommit(fx.dir);
+  for (let seq = 0; seq < 300; seq++) {
+    const store = new Store(":memory:");
+    const spaces: Record<string, number> = { web: 1 + rnd(3), api: 1 + rnd(3), cli: 1 + rnd(3) };
+    const names = Object.keys(spaces);
+    const id = store.createRun("fake", 99, base, [], "default");
+    for (let i = 0; i < 4 + rnd(12); i++) store.db.prepare("INSERT INTO tasks (run_id, goal, project, base) VALUES (?,?,?,?)").run(id, `g${i}`, names[rnd(3)], base);
+    store.setRunPid(id, process.pid);
+    for (let step = 0; step < 40; step++) {
+      if (rnd(2)) store.claim(id, (p) => ({ spaces: spaces[p!], warm: true }));
+      else {
+        const running = store.tasks(id).filter((t) => t.status === "running");
+        if (running.length) store.update(running[rnd(running.length)].id, { status: "done" });
+      }
+      const running = store.tasks(id).filter((t) => t.status === "running");
+      for (const n of names) {
+        const mine = running.filter((t) => t.project === n);
+        assert.ok(mine.length <= spaces[n], `seq ${seq}: ${n} holds ${mine.length} of ${spaces[n]}`);
+      }
+      const held = running.map((t) => t.space);
+      assert.equal(new Set(held).size, held.length, `seq ${seq}: a space is held twice: ${held}`);
+      for (const t of running) assert.match(t.space!, new RegExp(`^${t.project}/[1-${spaces[t.project!]}]$`));
+    }
+    store.close();
+  }
+});
