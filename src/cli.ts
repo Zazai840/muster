@@ -11,6 +11,7 @@ import type { Facts } from "./checks.ts";
 import { killTask, recover, runFleet, type ProjectMap } from "./fleet.ts";
 import { approve, approveReady, drop, inbox } from "./inbox.ts";
 import { routeLines } from "./route.ts";
+import { startServe } from "./serve.ts";
 
 const USAGE = `usage:
   muster run <goals.txt> [--agent claude|codex|gemini|fake] [--concurrency N] [--rigor quick|default|careful] [--repo DIR]
@@ -26,7 +27,8 @@ const USAGE = `usage:
   muster inbox [task-id] [--repo DIR]
   muster approve <task-id> [--repo DIR]
   muster approve-ready [--repo DIR]
-  muster drop <task-id> [--repo DIR]`;
+  muster drop <task-id> [--repo DIR]
+  muster serve [--port N] [--repo DIR]`;
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -38,6 +40,7 @@ const { values, positionals } = parseArgs({
     name: { type: "string" },
     spaces: { type: "string" },
     aka: { type: "string" },
+    port: { type: "string" },
   },
 });
 const [cmd, arg, arg2] = positionals;
@@ -223,6 +226,20 @@ if (cmd === "project") {
   const r = await drop(store, repoFor, Number(arg));
   console.log(r.ok ? "Dropped." : r.error);
   process.exitCode = r.ok ? 0 : 1;
+} else if (cmd === "serve") {
+  const port = values.port === undefined ? 0 : Number(values.port);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port must be a number from 0 to 65535, got "${values.port}"`);
+  const s = await startServe({ store, repo, port });
+  console.log(`Muster is on ${s.url}`);
+  // The service outlives any window: it stops only when told to.
+  const stop = async () => {
+    await s.close();
+    store.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  await new Promise(() => {});
 } else {
   console.error(USAGE);
   process.exitCode = 2;

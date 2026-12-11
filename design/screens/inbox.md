@@ -12,7 +12,7 @@ Long titles: wrap, and rows grow taller [A119]
 | State | Answer |
 | --- | --- |
 | ideal | A112 |
-| no results | open |
+| no results | A160 |
 | first use | A114 |
 | loading | A100 |
 | partial | A115 |

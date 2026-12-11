@@ -1,0 +1,275 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { join, extname } from "node:path";
+import { Store, musterHome, type Task } from "./db.ts";
+import { approve, approveReady, drop, inbox, type Item, type Outcome } from "./inbox.ts";
+import type { Facts } from "./checks.ts";
+
+export interface Settings {
+  theme: "system" | "dark" | "light";
+  currency: "usd" | "gbp" | "share";
+  /** Pounds per dollar, for showing costs in £. */
+  gbpPerUsd: number;
+  /** Dollars of subscription allowance per month, the whole for "share of the subscription". */
+  allowanceUsd: number;
+  subscriptions: string[];
+  /** The four events that notify; each can be switched off. */
+  notify: { question: boolean; proposal: boolean; flag: boolean; stuck: boolean };
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: "system",
+  currency: "usd",
+  gbpPerUsd: 0.79,
+  allowanceUsd: 100,
+  subscriptions: [],
+  notify: { question: true, proposal: true, flag: true, stuck: true },
+};
+
+const SUBSCRIPTIONS = ["Claude", "Codex", "Gemini"];
+
+export const settingsFile = (home = musterHome()) => join(home, "settings.json");
+/** Where a running service tells the window how to reach it; the token is per launch. */
+export const serveFile = (home = musterHome()) => join(home, "serve.json");
+
+export function loadSettings(home = musterHome()): Settings {
+  try {
+    const s = JSON.parse(readFileSync(settingsFile(home), "utf8"));
+    return { ...DEFAULT_SETTINGS, ...s, notify: { ...DEFAULT_SETTINGS.notify, ...s.notify } };
+  } catch {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+}
+
+/** Throws on a value the screen can never send; only known keys are kept. */
+export function changeSettings(cur: Settings, patch: Record<string, unknown>): Settings {
+  const next = structuredClone(cur);
+  if ("theme" in patch) {
+    if (!["system", "dark", "light"].includes(patch.theme as string)) throw new Error("theme must be system, dark or light");
+    next.theme = patch.theme as Settings["theme"];
+  }
+  if ("currency" in patch) {
+    if (!["usd", "gbp", "share"].includes(patch.currency as string)) throw new Error("currency must be usd, gbp or share");
+    next.currency = patch.currency as Settings["currency"];
+  }
+  for (const k of ["gbpPerUsd", "allowanceUsd"] as const) {
+    if (k in patch) {
+      if (typeof patch[k] !== "number" || !(patch[k] > 0)) throw new Error(`${k} must be a number above 0`);
+      next[k] = patch[k];
+    }
+  }
+  if ("subscriptions" in patch) {
+    const subs = patch.subscriptions;
+    if (!Array.isArray(subs) || subs.some((s) => !SUBSCRIPTIONS.includes(s))) throw new Error("subscriptions must be Claude, Codex or Gemini");
+    next.subscriptions = [...new Set(subs as string[])];
+  }
+  if ("notify" in patch) {
+    const n = patch.notify as Record<string, unknown>;
+    for (const k of Object.keys(next.notify) as (keyof Settings["notify"])[]) if (k in n) next.notify[k] = n[k] === true;
+  }
+  return next;
+}
+
+export interface TeamRow {
+  id: number;
+  /** Waits on you, Running, Ready, Queued, Merged, Dropped, Failed or Stopped. */
+  state: string;
+  job: string;
+  agent: string;
+  project: string;
+  space: string | null;
+  cost: number | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+
+/** Everything the window draws, from the store alone. */
+export function snapshot(store: Store, settings: Settings) {
+  const runId = store.latestRunId();
+  const box = runId === null ? { flagged: [], ready: [], mergedToday: 0 } : inbox(store, runId);
+  const tasks = runId === null ? [] : store.tasks(runId);
+  const agent = runId === null ? "" : store.run(runId).agent;
+  const flagged = new Set(box.flagged.map((i) => i.id));
+  const ready = new Set(box.ready.map((i) => i.id));
+  const stateOf = (t: Task) =>
+    t.verdict === "merged" ? "Merged" : t.verdict === "dropped" ? "Dropped"
+    : flagged.has(t.id) || t.status === "needs-you" ? "Waits on you"
+    : ready.has(t.id) ? "Ready"
+    : ({ pending: "Queued", running: "Running", failed: "Failed", killed: "Stopped", done: "Done" } as Record<string, string>)[t.status];
+  const team: TeamRow[] = tasks.map((t) => ({
+    id: t.id,
+    state: stateOf(t),
+    job: (t.facts && (JSON.parse(t.facts) as Facts).report.title) || t.goal,
+    agent,
+    project: t.project ?? "-",
+    space: t.space,
+    cost: t.cost_usd,
+    startedAt: t.started_at,
+    finishedAt: t.finished_at,
+  }));
+  const today = startOfToday();
+  const spendToday = tasks.filter((t) => (t.started_at ?? 0) >= today).reduce((s, t) => s + (t.cost_usd ?? 0), 0);
+  return {
+    inbox: box,
+    team,
+    spendToday,
+    projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo })),
+    settings,
+  };
+}
+
+export type Snapshot = ReturnType<typeof snapshot>;
+
+export interface Notice {
+  kind: "question" | "flag";
+  id: number;
+  title: string;
+  text: string;
+}
+
+/** What is new since `before`: a flagged result that arrived, or an agent that now waits on the person. */
+export function notices(before: Snapshot, after: Snapshot): Notice[] {
+  const flagSeen = new Set(before.inbox.flagged.map((i: Item) => i.id));
+  const askSeen = new Set(before.team.filter((r) => r.state === "Waits on you").map((r) => r.id));
+  const out: Notice[] = [];
+  for (const i of after.inbox.flagged) if (!flagSeen.has(i.id)) out.push({ kind: "flag", id: i.id, title: i.title, text: i.flag! });
+  const flagged = new Set(after.inbox.flagged.map((i: Item) => i.id));
+  for (const r of after.team) if (r.state === "Waits on you" && !flagged.has(r.id) && !askSeen.has(r.id)) out.push({ kind: "question", id: r.id, title: r.job, text: "An agent asks something." });
+  return out.filter((n) => after.settings.notify[n.kind === "flag" ? "flag" : "question"]);
+}
+
+const UI = join(import.meta.dirname, "ui");
+const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".wav": "audio/wav" };
+
+export interface ServeOptions {
+  store: Store;
+  /** The repo a result merges into when its project is not registered. */
+  repo: string;
+  home?: string;
+  port?: number;
+  /** How often the store is read for changes; tests shorten it. */
+  pollMs?: number;
+}
+
+export interface Serving {
+  url: string;
+  port: number;
+  token: string;
+  close(): Promise<void>;
+}
+
+export async function startServe(o: ServeOptions): Promise<Serving> {
+  const home = o.home ?? musterHome();
+  const token = randomBytes(24).toString("hex");
+  let settings = loadSettings(home);
+  const repoFor = (t: Task) => o.store.project(t.project ?? "")?.repo ?? o.repo;
+  // Merges run one at a time: two git merges in one repo would fight over its index.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T,>(f: () => Promise<T>): Promise<T> => {
+    const r = queue.then(f);
+    queue = r.catch(() => {});
+    return r;
+  };
+
+  const clients = new Set<ServerResponse>();
+  let last = snapshot(o.store, settings);
+  let lastJson = JSON.stringify(last);
+  const push = (event: string, data: unknown) => {
+    for (const c of clients) c.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  const refresh = () => {
+    const now = snapshot(o.store, settings);
+    const json = JSON.stringify(now);
+    if (json === lastJson) return;
+    for (const n of notices(last, now)) push("notify", n);
+    last = now;
+    lastJson = json;
+    push("state", now);
+  };
+  const timer = setInterval(refresh, o.pollMs ?? 1000);
+
+  let port = 0;
+  const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const cookieOf = (req: IncomingMessage) => /(?:^|;\s*)muster=([0-9a-f]+)/.exec(req.headers.cookie ?? "")?.[1] ?? "";
+  const send = (res: ServerResponse, code: number, body: unknown, type = "application/json") => {
+    res.writeHead(code, { "content-type": type, "cache-control": "no-store" });
+    res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+  };
+  const readJson = async (req: IncomingMessage) => {
+    let s = "";
+    for await (const c of req) if ((s += c).length > 100_000) throw new Error("request too large");
+    return s ? JSON.parse(s) : {};
+  };
+  const outcome = (res: ServerResponse, r: Outcome | Outcome[]) => {
+    refresh();
+    send(res, 200, r);
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      // Host and Origin checks keep a web page in another tab from reaching a service that sits on localhost.
+      if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 403, { error: "wrong host" });
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://127.0.0.1:${port}`) return send(res, 403, { error: "wrong origin" });
+      const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+      const given = url.searchParams.get("token");
+      if (given && same(given, token) && req.method === "GET" && url.pathname === "/") {
+        res.writeHead(302, { location: "/", "set-cookie": `muster=${token}; HttpOnly; SameSite=Strict; Path=/` });
+        return res.end();
+      }
+      if (!same(cookieOf(req), token)) return send(res, 401, { error: "Open Muster from its window, or with the link muster serve printed." });
+
+      if (req.method === "GET" && url.pathname === "/api/state") return send(res, 200, last);
+      if (req.method === "GET" && url.pathname === "/api/events") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+        res.write(`event: state\ndata: ${lastJson}\n\n`);
+        clients.add(res);
+        req.on("close", () => clients.delete(res));
+        return;
+      }
+      if (req.method === "GET") {
+        const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+        if (/^[\w.-]+$/.test(file) && TYPES[extname(file)] && existsSync(join(UI, file))) return send(res, 200, readFileSync(join(UI, file)), TYPES[extname(file)]);
+        return send(res, 404, { error: "not found" });
+      }
+      if (req.method !== "POST") return send(res, 405, { error: "method" });
+
+      const body = await readJson(req);
+      const id = Number(body.id);
+      if (url.pathname === "/api/approve") return outcome(res, await serial(() => approve(o.store, repoFor, id)));
+      if (url.pathname === "/api/drop") return outcome(res, await serial(() => drop(o.store, repoFor, id)));
+      if (url.pathname === "/api/approve-ready") {
+        const runId = o.store.latestRunId();
+        return outcome(res, runId === null ? [] : await serial(() => approveReady(o.store, repoFor, runId)));
+      }
+      if (url.pathname === "/api/settings") {
+        settings = changeSettings(settings, body);
+        writeFileSync(settingsFile(home), JSON.stringify(settings, null, 2));
+        refresh();
+        return send(res, 200, settings);
+      }
+      return send(res, 404, { error: "not found" });
+    } catch (e) {
+      send(res, 400, { error: (e as Error).message });
+    }
+  });
+  await new Promise<void>((ok) => server.listen(o.port ?? 0, "127.0.0.1", ok));
+  port = (server.address() as { port: number }).port;
+  writeFileSync(serveFile(home), JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+
+  return {
+    url: `http://127.0.0.1:${port}/?token=${token}`,
+    port,
+    token,
+    async close() {
+      clearInterval(timer);
+      for (const c of clients) c.end();
+      server.closeAllConnections();
+      await new Promise((ok) => server.close(ok));
+      rmSync(serveFile(home), { force: true });
+    },
+  };
+}

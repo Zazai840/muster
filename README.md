@@ -16,6 +16,8 @@ muster inbox [task-id]                                # flagged results one by o
 muster approve <task-id>                              # merge one result
 muster approve-ready                                  # merge the whole ready pile in one press
 muster drop <task-id>                                 # discard a result
+muster serve [--port N]                               # the service the window talks to, on 127.0.0.1
+npm run desktop                                       # the desktop window (Electron); starts muster serve if none runs
 ```
 
 Run it from inside a git repo with at least one commit (or pass `--repo DIR`). Each task gets a
@@ -26,6 +28,12 @@ Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) an
 ## Inbox
 
 Nothing merges by itself: only `approve` and `approve-ready` merge, and only results the person approves. A done or `needs-you` result reaches the inbox only when a gate ran on it (its proof); with no gate it stays out. Flagged results (failed gate, held-out tests under the bar, a review or the agent needing you, an incomplete report) are listed one by one with a first sentence saying why. The rest are the ready pile, which `approve-ready` merges in one press and which never holds a flagged result. A detail reads like a pull request (Why, What changed, After, then one proof line such as `Tests ran: 212 passed.`), with no diff; the branch holds the diff. Not built yet: Send back, and the agent-fixed merge conflict (a conflict leaves the result in the inbox, unmerged).
+
+## Desktop window
+
+`muster serve` puts the store and the inbox actions on `127.0.0.1` with a token made at each launch, and pushes changes to the window as they happen. It prints a link holding the token and writes `serve.json` (port, token, pid) in the Muster home, mode 0600. It runs as its own process: closing the window, or quitting the app, leaves the team running. `npm run desktop` opens the window, starting the service first if none is running (it needs `node` 24+ on the PATH). Set `MUSTER_REPO` for the repo a result merges into when its project is not registered.
+
+The window has Inbox, Team and Settings. Inbox keys: `j`/`k` move, `a` approve and merge, `d` drop (asks first), `⇧A` approve the whole ready pile. Notifications with a short tick sound arrive for a flagged result and for an agent that waits on you, while the app is open; each can be switched off in Settings. Settings keeps its values in `settings.json` beside the store. `npm run e2e` drives the window in a headless browser at 1280 and 880 px; `npm run smoke` launches the real Electron window and exits once the Inbox draws.
 
 ## Rigour levels
 

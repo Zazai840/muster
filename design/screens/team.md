@@ -8,11 +8,11 @@ Scale: designed for about 200 agents [A18]
 | State | Answer |
 | --- | --- |
 | ideal | A127 |
-| no results | open |
-| first use | open |
+| no results | A161 |
+| first use | A162 |
 | loading | loading via the Inbox's handling [A138] |
-| partial | open |
+| partial | A163 |
 | error | error via the Inbox's handling [A138] |
 | offline | offline via the Inbox's handling [A138] |
-| done | open |
+| done | A164 |
 | no access | no access via the Inbox's handling [A138] |

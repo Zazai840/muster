@@ -2,6 +2,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Store } from "../src/db.ts";
+import type { Agent } from "../src/agents.ts";
+import { LocalProvider, currentCommit } from "../src/space.ts";
+import { runFleet } from "../src/fleet.ts";
+import { startServe } from "../src/serve.ts";
 
 // Under `node --test` this makes nested runners print machine format instead of the pass/fail summary Muster reads.
 delete process.env.NODE_TEST_CONTEXT;
@@ -45,3 +50,27 @@ export function script(dir: string, name: string, body: string) {
   chmodSync(f, 0o755);
   return f;
 }
+
+const report = (n: number) => `Title: feat: add feature ${n}\n## Intent\nPeople asked for feature ${n}.\n## What changed\nAdds f${n}.txt.\n## Verified\nRan the gate.\n## Risk\nlow\n## Not done\nnothing`;
+const GATE = { "muster.json": JSON.stringify({ gate: "test ! -e FAIL && printf '# pass 5\\n# fail 0\\n'" }) };
+
+/** A served team of `n` finished agents in a fixture repo; the 3rd fails the gate, so it is the one flagged result. */
+export async function served(n: number) {
+  const fx = fixtureRepo([], GATE);
+  const home = mkdtempSync(join(tmpdir(), "muster-home-"));
+  const store = new Store(join(home, "muster.db"));
+  const id = store.createRun("claude", 8, await currentCommit(fx.dir), Array.from({ length: n }, (_, i) => `add feature ${i + 1}`));
+  const agent: Agent = async (c) => {
+    const k = Number(/feature (\d+)/.exec(c.brief ?? "")![1]);
+    writeFileSync(join(c.cwd, `f${k}.txt`), `${k}\n`);
+    if (k === 3) writeFileSync(join(c.cwd, "FAIL"), "x");
+    return { summary: report(k), costUsd: 0.1, inputTokens: 1, outputTokens: 1 };
+  };
+  await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent });
+  const s = await startServe({ store, repo: fx.dir, home, pollMs: 50 });
+  const cookie = `muster=${s.token}`;
+  const call = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${s.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { cookie, "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { fx, store, s, home, call, done: async () => { await s.close(); store.close(); } };
+}
+

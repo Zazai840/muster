@@ -1,0 +1,37 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx playwright-core install --with-deps chromium-headless-shell
+      - run: npm run e2e
+
+  # Launches the real Electron window on each system and waits for the Inbox to draw.
+  launch:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - name: Launch (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npx electron . --smoke --no-sandbox
+      - name: Launch (Windows)
+        if: runner.os == 'Windows'
+        run: npx electron . --smoke

@@ -9,10 +9,10 @@ Appearance: follows the computer; the person can override it [A137]
 | State | Answer |
 | --- | --- |
 | ideal | A136 |
-| no results | open |
-| first use | open |
+| no results | n/a: Settings has no search [A165] |
+| first use | A165 |
 | loading | loading via the Inbox's handling [A138] |
-| partial | open |
+| partial | A165 |
 | error | error via the Inbox's handling [A138] |
 | offline | offline via the Inbox's handling [A138] |
 | done | n/a: Settings has no end state |
