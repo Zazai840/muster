@@ -1,18 +1,24 @@
 import { parseArgs } from "node:util";
 import { readFileSync, appendFileSync, existsSync } from "node:fs";
-import { resolve, join } from "node:path";
-import { Store, type Task } from "./db.ts";
+import { resolve, join, basename } from "node:path";
+import { realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { Store, musterHome, type Task } from "./db.ts";
 import { AGENTS } from "./agents.ts";
 import { LocalProvider, currentCommit } from "./space.ts";
 import { isLevel, type Level } from "./rigor.ts";
 import type { Facts } from "./checks.ts";
-import { killTask, recover, runFleet } from "./fleet.ts";
+import { killTask, recover, runFleet, type ProjectMap } from "./fleet.ts";
 import { approve, approveReady, drop, inbox } from "./inbox.ts";
 
 const USAGE = `usage:
   muster run <goals.txt> [--agent claude|codex|gemini|fake] [--concurrency N] [--rigor quick|default|careful] [--repo DIR]
-  muster status [--repo DIR]
-  muster kill <task-id> [--repo DIR]
+  muster project add <dir> [--name NAME] [--spaces N] [--aka a,b]
+  muster project list
+  muster project set <name> [--spaces N] [--aka a,b]
+  muster project remove <name>
+  muster status
+  muster kill <task-id>
   muster resume [--repo DIR]
   muster inbox [task-id] [--repo DIR]
   muster approve <task-id> [--repo DIR]
@@ -26,13 +32,43 @@ const { values, positionals } = parseArgs({
     concurrency: { type: "string", default: "8" },
     rigor: { type: "string", default: "default" },
     repo: { type: "string", default: "." },
+    name: { type: "string" },
+    spaces: { type: "string" },
+    aka: { type: "string" },
   },
 });
-const [cmd, arg] = positionals;
+const [cmd, arg, arg2] = positionals;
 const repo = resolve(values.repo!);
-const store = new Store(join(repo, ".muster", "muster.db"));
+const store = new Store(join(musterHome(), "muster.db"));
 
-function ignoreMusterDir() {
+const wholeNumber = (v: string, what: string) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${what} must be a whole number of 1 or more, got "${v}"`);
+  return n;
+};
+const names = (v: string) => v.split(",").map((a) => a.trim()).filter(Boolean);
+const sameDir = (a: string, b: string) => realpathSync(a) === realpathSync(b);
+
+/** The project a run in `repo` belongs to: the registered one for that folder, else a one-off named for the folder. */
+function projectFor(repo: string, concurrency: number): { name: string; spaces: number; warm: boolean } {
+  const reg = store.projects().find((p) => sameDir(p.repo, repo));
+  if (reg) return { name: reg.name, spaces: reg.spaces, warm: true };
+  const base = basename(repo);
+  return { name: store.project(base) ? `${base}-oneoff` : base, spaces: concurrency, warm: false };
+}
+
+/** Every project a run can name: the registered ones, and this folder as a one-off. */
+function projectMap(runId: number): ProjectMap {
+  const map: ProjectMap = {};
+  for (const p of store.projects()) map[p.name] = { repo: p.repo, spaces: p.spaces, warm: true };
+  const run = store.run(runId);
+  for (const t of store.tasks(runId)) if (t.project && !map[t.project] && t.project === projectFor(repo, run.concurrency).name) map[t.project] = { repo, spaces: run.concurrency, warm: false };
+  return map;
+}
+
+const repoFor = (t: Task) => store.project(t.project ?? "")?.repo ?? repo;
+
+function ignoreMusterDir(repo: string) {
   const f = join(repo, ".git", "info", "exclude");
   if (existsSync(f) && !readFileSync(f, "utf8").includes(".muster")) appendFileSync(f, "\n.muster\n");
 }
@@ -58,13 +94,17 @@ function status(runId: number) {
   const tasks = store.tasks(runId);
   const run = store.run(runId);
   console.log(`run ${runId}  agent=${run.agent}  base=${run.base.slice(0, 8)}`);
-  console.log("id    level    status    cost       tokens(in/out)  branch / error");
+  console.log("id    project      level    status    cost       tokens(in/out)  branch / error");
   for (const t of tasks) {
     const tok = t.input_tokens === null ? "-" : `${t.input_tokens}/${t.output_tokens}`;
     console.log(
-      `${String(t.id).padEnd(5)} ${t.level.padEnd(8)} ${t.status.padEnd(9)} ${fmtCost(t.cost_usd).padEnd(10)} ${tok.padEnd(15)} ${t.branch ?? t.error ?? ""}`,
+      `${String(t.id).padEnd(5)} ${(t.project ?? "-").padEnd(12)} ${t.level.padEnd(8)} ${t.status.padEnd(9)} ${fmtCost(t.cost_usd).padEnd(10)} ${tok.padEnd(15)} ${t.branch ?? t.error ?? ""}`,
     );
     if (t.facts) console.log(`      ${factsLine(JSON.parse(t.facts))}`);
+  }
+  for (const name of [...new Set(tasks.map((t) => t.project))]) {
+    const m = name === null ? { spaces: run.concurrency } : (store.project(name) ?? { spaces: run.concurrency });
+    console.log(`${name ?? "-"}: ${store.busy(name, runId).length} of ${m.spaces} spaces busy`);
   }
   const counts: Record<string, number> = {};
   for (const t of tasks) counts[t.status] = (counts[t.status] ?? 0) + 1;
@@ -78,21 +118,53 @@ function status(runId: number) {
 
 async function drive(runId: number) {
   const provider = new LocalProvider(repo);
-  await runFleet({ store, runId, provider, repo });
+  await runFleet({ store, runId, provider, repo, projects: projectMap(runId) });
   status(runId);
   const failed = store.tasks(runId).some((t) => t.status === "failed");
   process.exitCode = failed ? 1 : 0;
 }
 
-if (cmd === "run" && arg) {
+if (cmd === "project") {
+  if (arg === "add" && arg2) {
+    const dir = resolve(arg2);
+    let top: string;
+    try {
+      top = realpathSync(execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+    } catch {
+      throw new Error(`${dir} is not inside a git repo with a commit`);
+    }
+    execFileSync("git", ["-C", top, "rev-parse", "HEAD"], { stdio: "ignore" });
+    const dup = store.projects().find((p) => sameDir(p.repo, top));
+    if (dup) throw new Error(`${top} is already project ${dup.name}`);
+    const spaces = values.spaces === undefined ? 2 : wholeNumber(values.spaces, "--spaces");
+    store.addProject({ name: values.name ?? basename(top), repo: top, aliases: names(values.aka ?? ""), spaces });
+    ignoreMusterDir(top);
+    console.log(`Added ${values.name ?? basename(top)} with ${spaces} spaces.`);
+  } else if (arg === "list") {
+    const ps = store.projects();
+    if (!ps.length) console.log("No projects yet. Add one with: muster project add <dir>");
+    for (const p of ps) console.log(`${p.name.padEnd(14)} ${String(p.spaces).padStart(2)} spaces  also: ${p.aliases.join(", ") || "-"}  ${p.repo}`);
+  } else if (arg === "set" && arg2) {
+    if (values.spaces === undefined && values.aka === undefined) throw new Error("project set needs --spaces N or --aka a,b");
+    store.setProject(arg2, { spaces: values.spaces === undefined ? undefined : wholeNumber(values.spaces, "--spaces"), aliases: values.aka === undefined ? undefined : names(values.aka) });
+    console.log(`Updated ${arg2}.`);
+  } else if (arg === "remove" && arg2) {
+    store.removeProject(arg2);
+    console.log(`Removed ${arg2}. Its folder is untouched.`);
+  } else {
+    console.error(USAGE);
+    process.exitCode = 2;
+  }
+} else if (cmd === "run" && arg) {
   if (!AGENTS[values.agent!]) throw new Error(`unknown agent: ${values.agent}`);
   const goals = readFileSync(arg, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
   if (!goals.length) throw new Error(`${arg} holds no goals`);
   const concurrency = Number(values.concurrency);
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error(`--concurrency must be a whole number of 1 or more, got "${values.concurrency}"`);
   if (!isLevel(values.rigor!)) throw new Error(`--rigor must be quick, default or careful, got "${values.rigor}"`);
-  ignoreMusterDir();
-  const runId = store.createRun(values.agent!, concurrency, await currentCommit(repo), goals, values.rigor as Level);
+  ignoreMusterDir(repo);
+  const base = await currentCommit(repo);
+  const runId = store.createRun(values.agent!, concurrency, base, goals, values.rigor as Level, { name: projectFor(repo, concurrency).name, base });
   await drive(runId);
 } else if (cmd === "status") {
   const id = store.latestRunId();
@@ -103,7 +175,7 @@ if (cmd === "run" && arg) {
 } else if (cmd === "resume") {
   const id = store.latestRunId();
   if (id === null) throw new Error("no runs to resume");
-  await recover(store, id, repo);
+  await recover(store, id, repo, projectMap(id));
   await drive(id);
 } else if (cmd === "inbox") {
   const id = store.latestRunId();
@@ -117,17 +189,17 @@ if (cmd === "run" && arg) {
     if (box.ready.length) console.log(`Ready pile: ${box.ready.length} with proof and no flag. Approve with: muster approve-ready`);
   }
 } else if (cmd === "approve" && arg) {
-  const r = await approve(store, repo, Number(arg));
+  const r = await approve(store, repoFor, Number(arg));
   console.log(r.ok ? "Merged." : r.error);
   process.exitCode = r.ok ? 0 : 1;
 } else if (cmd === "approve-ready") {
   const id = store.latestRunId();
-  const rs = id === null ? [] : await approveReady(store, repo, id);
+  const rs = id === null ? [] : await approveReady(store, repoFor, id);
   const bad = rs.filter((r) => !r.ok);
   console.log(`Merged ${rs.length - bad.length}.${bad.map((r) => `\n${(r as { error: string }).error}`).join("")}`);
   process.exitCode = bad.length ? 1 : 0;
 } else if (cmd === "drop" && arg) {
-  const r = await drop(store, repo, Number(arg));
+  const r = await drop(store, repoFor, Number(arg));
   console.log(r.ok ? "Dropped." : r.error);
   process.exitCode = r.ok ? 0 : 1;
 } else {

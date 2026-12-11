@@ -26,7 +26,8 @@ export function fixtureRepo(goals: string[], files: Record<string, string> = {})
 export const goals = (n: number) => Array.from({ length: n }, (_, i) => `add feature number ${i + 1}`);
 
 export function muster(dir: string, args: string[], env: Record<string, string> = {}) {
-  return spawn(BIN, [...args, "--repo", dir], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  // The store is one global file; each test repo gets its own home so tests never touch the real ~/.muster.
+  return spawn(BIN, [...args, "--repo", dir], { env: { ...process.env, MUSTER_HOME: join(dir, ".muster"), ...env }, stdio: ["ignore", "pipe", "pipe"] });
 }
 
 export function finish(p: ReturnType<typeof muster>): Promise<{ code: number | null; out: string }> {

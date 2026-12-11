@@ -1,8 +1,23 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { procStart } from "./proc.ts";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { procStart, sameProcess } from "./proc.ts";
 import { parseGoalLine, type Level } from "./rigor.ts";
+
+/** Where Muster keeps its one store; MUSTER_HOME moves it (tests use a folder of their own). */
+export const musterHome = () => process.env.MUSTER_HOME || join(homedir(), ".muster");
+
+export interface Project {
+  name: string;
+  /** The git repo's top folder. */
+  repo: string;
+  /** Other names the person calls it by. */
+  aliases: string[];
+  /** How many tasks may work in this project at once; each has a kept-ready space `name/1..N`. */
+  spaces: number;
+  provider: "local";
+}
 
 export type Status = "pending" | "running" | "done" | "needs-you" | "failed" | "killed";
 
@@ -24,6 +39,14 @@ export interface Task {
   agent_pid: number | null;
   agent_started: string | null;
   kill_requested: number;
+  /** The project the task belongs to; null for a library caller that names none. */
+  project: string | null;
+  /** The project's HEAD when the task was queued; the task builds on it. */
+  base: string | null;
+  /** How and why the project was chosen. */
+  route: string | null;
+  /** The kept-ready space the task holds while running, such as web/2. */
+  space: string | null;
   /** What the person did with the result: null while it waits for them. */
   verdict: "merged" | "dropped" | null;
   decided_at: number | null;
@@ -50,6 +73,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'pending', branch TEXT, attempt INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER, result TEXT, error TEXT,
   agent_pid INTEGER, agent_started TEXT, kill_requested INTEGER NOT NULL DEFAULT 0, verdict TEXT, decided_at INTEGER, started_at INTEGER, finished_at INTEGER);
+CREATE TABLE IF NOT EXISTS projects (
+  name TEXT PRIMARY KEY, repo TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '[]',
+  spaces INTEGER NOT NULL, provider TEXT NOT NULL DEFAULT 'local');
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
@@ -67,20 +93,21 @@ export class Store {
     const cols = (this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("level")) this.db.exec("ALTER TABLE tasks ADD COLUMN level TEXT NOT NULL DEFAULT 'default'");
     if (!cols.includes("facts")) this.db.exec("ALTER TABLE tasks ADD COLUMN facts TEXT");
+    for (const c of ["project", "base", "route", "space"]) if (!cols.includes(c)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${c} TEXT`);
     if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
   }
 
   /** Each goal line may start `quick:`, `default:` or `careful:`; otherwise it takes `level`. */
-  createRun(agent: string, concurrency: number, base: string, goals: string[], level: Level = "default"): number {
+  createRun(agent: string, concurrency: number, base: string, goals: string[], level: Level = "default", project?: { name: string; base: string }): number {
     const now = Date.now();
     const run = this.db
       .prepare("INSERT INTO runs (agent, concurrency, base, pid, pid_started, created_at) VALUES (?,?,?,?,?,?)")
       .run(agent, concurrency, base, process.pid, procStart(process.pid), now);
     const runId = Number(run.lastInsertRowid);
-    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level) VALUES (?,?,?)");
+    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base) VALUES (?,?,?,?,?)");
     for (const line of goals) {
       const g = parseGoalLine(line, level);
-      ins.run(runId, g.goal, g.level);
+      ins.run(runId, g.goal, g.level, project?.name ?? null, project?.base ?? null);
     }
     return runId;
   }
@@ -106,24 +133,104 @@ export class Store {
     return this.db.prepare("SELECT * FROM tasks WHERE id=?").get(id) as unknown as Task | undefined;
   }
 
-  /** Atomically takes the next pending task; BEGIN IMMEDIATE keeps two claimers from taking the same row. */
-  claim(runId: number): Task | undefined {
+  /** Tasks holding a space: this run's, plus those of other runs whose process is still alive. */
+  busy(project: string | null, runId: number): Task[] {
+    const rows = this.db.prepare("SELECT * FROM tasks WHERE status='running' AND project IS ?").all(project) as unknown as Task[];
+    const alive = new Map<number, boolean>();
+    return rows.filter((t) => {
+      if (t.run_id === runId) return true;
+      if (project === null) return false;
+      if (!alive.has(t.run_id)) {
+        const r = this.run(t.run_id);
+        alive.set(t.run_id, sameProcess(r.pid, r.pid_started));
+      }
+      return alive.get(t.run_id)!;
+    });
+  }
+
+  /**
+   * Atomically takes the next pending task whose project has a free space; BEGIN IMMEDIATE keeps two
+   * claimers, even in different processes, from taking the same row or the same space. A task of a
+   * full project is skipped, so it waits without holding up the others.
+   */
+  claim(runId: number, limits: (project: string | null) => { spaces: number; warm: boolean }): Task | undefined {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const t = this.db
-        .prepare("SELECT * FROM tasks WHERE run_id=? AND status='pending' AND kill_requested=0 ORDER BY id LIMIT 1")
-        .get(runId) as unknown as Task | undefined;
-      if (t) {
+      const pending = this.db
+        .prepare("SELECT * FROM tasks WHERE run_id=? AND status='pending' AND kill_requested=0 ORDER BY id")
+        .all(runId) as unknown as Task[];
+      let taken: Task | undefined;
+      for (const t of pending) {
+        const { spaces, warm } = limits(t.project);
+        const busy = this.busy(t.project, runId);
+        if (busy.length >= spaces) continue;
+        let space: string | null = null;
+        if (warm) {
+          const used = new Set(busy.map((b) => b.space));
+          for (let n = 1; n <= spaces && !space; n++) if (!used.has(`${t.project}/${n}`)) space = `${t.project}/${n}`;
+        }
         this.db
-          .prepare("UPDATE tasks SET status='running', attempt=attempt+1, started_at=?, error=NULL WHERE id=?")
-          .run(Date.now(), t.id);
+          .prepare("UPDATE tasks SET status='running', attempt=attempt+1, started_at=?, error=NULL, space=? WHERE id=?")
+          .run(Date.now(), space, t.id);
+        taken = t;
+        break;
       }
       this.db.exec("COMMIT");
-      return t && this.task(t.id);
+      return taken && this.task(taken.id);
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+
+  /** True while a task of this run could still start. */
+  hasPending(runId: number): boolean {
+    return !!this.db.prepare("SELECT 1 FROM tasks WHERE run_id=? AND status='pending' AND kill_requested=0").get(runId);
+  }
+
+  projects(): Project[] {
+    return (this.db.prepare("SELECT * FROM projects ORDER BY name").all() as unknown as (Omit<Project, "aliases"> & { aliases: string })[]).map((p) => ({ ...p, aliases: JSON.parse(p.aliases) }));
+  }
+
+  project(name: string): Project | undefined {
+    return this.projects().find((p) => p.name === name);
+  }
+
+  /** Throws when a name or other name is taken: routing could not tell the two projects apart. */
+  private checkNames(name: string, aliases: string[]) {
+    const mine = [name, ...aliases].map((n) => n.toLowerCase());
+    if (new Set(mine).size !== mine.length) throw new Error(`"${name}" and its other names must all differ`);
+    for (const p of this.projects()) {
+      if (p.name === name) continue;
+      const clash = [p.name, ...p.aliases].find((n) => mine.includes(n.toLowerCase()));
+      if (clash) throw new Error(`"${clash}" already names project ${p.name}`);
+    }
+  }
+
+  addProject(p: Omit<Project, "provider">) {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(p.name)) throw new Error(`"${p.name}" is not a usable project name: letters, digits, . _ - only`);
+    if (!Number.isInteger(p.spaces) || p.spaces < 1) throw new Error(`spaces must be a whole number of 1 or more, got "${p.spaces}"`);
+    if (this.project(p.name)) throw new Error(`project ${p.name} already exists`);
+    this.checkNames(p.name, p.aliases);
+    this.db.prepare("INSERT INTO projects (name, repo, aliases, spaces, provider) VALUES (?,?,?,?, 'local')").run(p.name, p.repo, JSON.stringify(p.aliases), p.spaces);
+  }
+
+  setProject(name: string, change: { spaces?: number; aliases?: string[] }) {
+    const p = this.project(name);
+    if (!p) throw new Error(`no project ${name}`);
+    const spaces = change.spaces ?? p.spaces;
+    const aliases = change.aliases ?? p.aliases;
+    if (!Number.isInteger(spaces) || spaces < 1) throw new Error(`spaces must be a whole number of 1 or more, got "${spaces}"`);
+    this.checkNames(name, aliases);
+    this.db.prepare("UPDATE projects SET spaces=?, aliases=? WHERE name=?").run(spaces, JSON.stringify(aliases), name);
+  }
+
+  /** Refuses while the project has tasks that have not finished: they would lose their repo. */
+  removeProject(name: string) {
+    if (!this.project(name)) throw new Error(`no project ${name}`);
+    const open = this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE project=? AND status IN ('pending','running')").get(name) as { n: number };
+    if (open.n) throw new Error(`project ${name} has ${open.n} unfinished task${open.n === 1 ? "" : "s"}`);
+    this.db.prepare("DELETE FROM projects WHERE name=?").run(name);
   }
 
   update(id: number, fields: Partial<Task>) {

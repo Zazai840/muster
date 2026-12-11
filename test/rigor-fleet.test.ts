@@ -33,14 +33,14 @@ test("muster status shows each task's level: line prefix, else --rigor, else def
   const args = (extra: string[]) => ["run", join(fx.dir, "goals.txt"), "--agent", "fake", ...extra];
   const r = await finish(muster(fx.dir, args(["--rigor", "quick"])));
   assert.equal(r.code, 0, r.out);
-  const levels = r.out.split("\n").filter((l) => /^\d+\s+(quick|default|careful)\s/.test(l)).map((l) => l.split(/\s+/)[1]);
+  const levels = r.out.split("\n").filter((l) => /^\d+\s+\S+\s+(quick|default|careful)\s/.test(l)).map((l) => l.split(/\s+/)[2]);
   assert.deepEqual(levels, ["careful", "quick", "quick"]);
   const bad = await finish(muster(fx.dir, args(["--rigor", "reckless"])));
   assert.notEqual(bad.code, 0);
   assert.match(bad.out, /--rigor must be quick, default or careful/);
   const none = fixtureRepo(["c"]);
   const d = await finish(muster(none.dir, ["run", join(none.dir, "goals.txt"), "--agent", "fake"]));
-  assert.match(d.out, /\n1\s+default\s/);
+  assert.match(d.out, /\n1\s+\S+\s+default\s/);
 });
 
 // Intent: brief - Muster's process text per level in the prompt; agents that don't read AGENTS.md get it too.

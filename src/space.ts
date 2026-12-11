@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { join } from "node:path";
-import { mkdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 
 const sh = promisify(execFile);
 
@@ -22,14 +22,18 @@ export interface Space {
 }
 
 export interface SpaceProvider {
-  /** `label` lets one task hold more than one space (the held-out tester gets its own). */
-  create(taskId: number, base: string, label?: string): Promise<Space>;
+  /**
+   * `label` lets one task hold more than one space (the held-out tester gets its own).
+   * `keptReady` names a project's numbered space such as `web/2`: it stays set up between tasks and
+   * is reset to `base` instead of being made fresh, so ignored files such as installs survive.
+   */
+  create(taskId: number, base: string, label?: string, keptReady?: string): Promise<Space>;
 }
 
 const git = (cwd: string, ...args: string[]) =>
   sh("git", ["-c", "user.name=muster", "-c", "user.email=muster@localhost", ...args], { cwd });
 
-/** git worktrees inside `<repo>/.muster/spaces`. Not isolated: the agent runs as the engineer. */
+/** git worktrees inside `<repo>/.muster/spaces`; a project's numbered spaces sit in `<project>/<n>` there. Not isolated: the agent runs as the engineer. */
 export class LocalProvider implements SpaceProvider {
   private lock: Promise<unknown> = Promise.resolve();
 
@@ -45,10 +49,16 @@ export class LocalProvider implements SpaceProvider {
     return next;
   }
 
-  async create(taskId: number, base: string, label = ""): Promise<Space> {
-    const path = join(this.repo, ".muster", "spaces", `t${taskId}${label}`);
-    mkdirSync(join(this.repo, ".muster", "spaces"), { recursive: true });
+  async create(taskId: number, base: string, label = "", keptReady?: string): Promise<Space> {
+    const path = keptReady ? join(this.repo, ".muster", "spaces", ...keptReady.split("/")) : join(this.repo, ".muster", "spaces", `t${taskId}${label}`);
+    mkdirSync(dirname(path), { recursive: true });
     await this.serial(async () => {
+      if (keptReady && existsSync(join(path, ".git"))) {
+        // -f drops what the last task left in tracked files; clean -fd leaves ignored files alone.
+        await git(path, "checkout", "-f", "--detach", base);
+        await git(path, "clean", "-fd");
+        return;
+      }
       await removeWorktree(this.repo, path);
       await git(this.repo, "worktree", "add", "--detach", path, base);
     });
@@ -72,7 +82,7 @@ export class LocalProvider implements SpaceProvider {
         await git(path, "branch", "-f", branch, "HEAD");
         return true;
       },
-      destroy: () => provider.serial(() => removeWorktree(repo, path)),
+      destroy: () => (keptReady ? Promise.resolve() : provider.serial(() => removeWorktree(repo, path))),
     };
   }
 }

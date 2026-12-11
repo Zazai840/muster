@@ -5,7 +5,9 @@ Runs one coding agent per task, each in its own space, and tracks the whole flee
 ```
 muster run goals.txt --agent claude --concurrency 8   # one goal per line; # starts a comment
 muster run goals.txt --rigor careful                  # level for lines with no prefix
-muster status                                         # state, branch, cost and tokens per task
+muster project add <dir> [--name web] [--spaces 4] [--aka site,frontend]   # give a repo its own spaces
+muster project list | set <name> --spaces N --aka a,b | remove <name>
+muster status                                         # project, state, branch, cost and tokens per task; spaces busy per project
 muster kill <task-id>                                 # stop one agent (its whole process group)
 muster resume                                         # after a crash: recover and finish the run
 muster inbox [task-id]                                # flagged results one by one, then the ready pile; a result's detail
@@ -15,7 +17,7 @@ muster drop <task-id>                                 # discard a result
 ```
 
 Run it from inside a git repo with at least one commit (or pass `--repo DIR`). Each task gets a
-branch `muster/r<run>-t<task>` holding one commit (a Careful task gets one more per review fix). State lives in `.muster/muster.db`.
+branch `muster/r<run>-t<task>` holding one commit (a Careful task gets one more per review fix). State lives in one store, `~/.muster/muster.db` (`MUSTER_HOME` moves it); runs and projects from every repo share it. Each task records its project and the project's HEAD when it was queued (its base).
 
 Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) and `ps` (checks that a saved process id is still the same process).
 
@@ -73,6 +75,10 @@ Cost shows `unknown`, never `$0`, when an agent reports no price. Override CLI p
 and Gemini in `auto_edit` mode there, and they are only given full permissions on an isolated
 provider. Codex always runs with `--full-auto` (Codex's own sandbox is its only limit) and
 takes the goal after `--`. A cloud provider is not built yet; development stays free on the local one.
+
+## Projects
+
+A project is a repo with a name, other names and a space count (default 2). A task starts only when its project has a free space and `--concurrency` allows it; a full project's tasks wait without slowing other projects. The count is tasks, so a Careful task's tester and review spaces never count against it. Registered projects keep their spaces ready: `<repo>/.muster/spaces/<name>/1..N` stay set up between tasks and are reset with `git checkout -f --detach <base>` and `git clean -fd`, so ignored files such as installs stay; tester and review spaces are always fresh. A run inside a repo that is not a project is a one-off project with `--concurrency` fresh spaces. Choosing a project from the words of a request is not built yet; `muster run` uses the project of `--repo`. Runs from the old per-repo `.muster/muster.db` are not carried over.
 
 ## Crash recovery
 

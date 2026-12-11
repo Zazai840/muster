@@ -1,12 +1,15 @@
 import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
+import { LocalProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+
+/** What the scheduler needs to know of each project a run's tasks name. */
+export type ProjectMap = Record<string, { repo: string; spaces: number; /** Registered projects keep their spaces ready; a one-off repo makes each fresh. */ warm: boolean }>;
 
 export interface FleetOptions {
   store: Store;
@@ -15,7 +18,9 @@ export interface FleetOptions {
   agent?: Agent;
   /** Agents by name; tests inject here. */
   agents?: Record<string, Agent>;
+  /** The repo of tasks that name no project, which may use `--concurrency` spaces. */
   repo: string;
+  projects?: ProjectMap;
 }
 
 /** Most code-agent attempts per task to reach the held-out bar. */
@@ -37,25 +42,36 @@ const runAlive = (run: Run) => sameProcess(run.pid, run.pid_started);
  * Makes a crashed run restartable: stops agents the dead process left behind and puts
  * unfinished tasks back to pending. Throws if the run's process is still alive.
  */
-export async function recover(store: Store, runId: number, repo: string) {
+export async function recover(store: Store, runId: number, repo: string, projects: ProjectMap = {}) {
   const run = store.run(runId);
   if (run.pid && run.pid !== process.pid && runAlive(run)) throw new Error(`run ${runId} is still running (pid ${run.pid})`);
   for (const t of store.tasks(runId)) {
     if (t.status !== "running") continue;
     if (t.agent_pid) killGroup(t.agent_pid, t.agent_started);
-    await deleteBranch(repo, branchFor(t));
-    store.update(t.id, { status: "pending", agent_pid: null, agent_started: null, branch: null });
+    await deleteBranch(projects[t.project ?? ""]?.repo ?? repo, branchFor(t));
+    store.update(t.id, { status: "pending", agent_pid: null, agent_started: null, branch: null, space: null });
     store.event(t.id, "recovered", { attempt: t.attempt });
   }
 }
 
 /** Runs pending tasks of one run to completion with up to `concurrency` agents at once. */
 export async function runFleet(o: FleetOptions): Promise<void> {
-  const { store, runId, provider, repo } = o;
+  const { store, runId } = o;
   const run = store.run(runId);
   const agent = o.agent ?? AGENTS[run.agent];
   if (!agent) throw new Error(`unknown agent: ${run.agent}`);
+  const projects = o.projects ?? {};
+  const place = (t: Task) => (t.project === null ? { repo: o.repo, spaces: run.concurrency, warm: false } : projects[t.project]);
+  const providers = new Map<string, SpaceProvider>([[o.repo, o.provider]]);
+  const providerFor = (repo: string) => providers.get(repo) ?? providers.set(repo, new LocalProvider(repo)).get(repo)!;
   store.setRunPid(runId, process.pid);
+  // A task naming a project that is no longer registered can never start; say so instead of waiting on it.
+  for (const t of store.tasks(runId)) {
+    if (t.status === "pending" && !place(t)) {
+      store.update(t.id, { status: "failed", error: `project ${t.project} is not registered`, finished_at: Date.now() });
+      store.event(t.id, "failed", { error: `project ${t.project} is not registered` });
+    }
+  }
   const controllers = new Map<number, AbortController>();
 
   // `muster kill` lives in another process; it flags the row and this loop turns the flag into an abort.
@@ -66,6 +82,9 @@ export async function runFleet(o: FleetOptions): Promise<void> {
   async function runTask(t: Task) {
     const ac = new AbortController();
     controllers.set(t.id, ac);
+    const { repo } = place(t);
+    const provider = providerFor(repo);
+    const base = t.base ?? run.base;
     const branch = branchFor(t);
     store.event(t.id, "started", { attempt: t.attempt });
     let space: Space | undefined;
@@ -88,10 +107,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     };
     try {
       await deleteBranch(repo, branch);
-      const cfg = await loadConfig(repo, run.base);
+      const cfg = await loadConfig(repo, base);
       // Codex reads AGENTS.md itself; the Claude SDK and Gemini read neither AGENTS.md nor CLAUDE.md.
-      const agentsMd = await fileAtCommit(repo, run.base, "AGENTS.md");
-      const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
+      const agentsMd = await fileAtCommit(repo, base, "AGENTS.md");
+      const claudeMd = await fileAtCommit(repo, base, "CLAUDE.md");
       const rulesFor = (agentName: string) => (agentName === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
       // Roles apply to Careful tasks only; every other level builds with the run's agent.
       const rolesOn = t.level === "careful";
@@ -108,10 +127,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       const heldFiles = new Map<string, Buffer>();
       let heldOut: HeldOutFact = { state: "not run", reason: "no testCommand in muster.json" };
       if (cfg.testCommand) {
-        const tspace = await provider.create(t.id, run.base, "-tests");
+        const tspace = await provider.create(t.id, base, "-tests");
         try {
           await call({ goal: buildTesterPrompt(t.goal), brief: t.goal, role: "tests", cwd: tspace.path, signal: ac.signal, isolated: tspace.isolated, onPid });
-          for (const c of await tspace.changes(run.base))
+          for (const c of await tspace.changes(base))
             if (c.status !== "D" && isTestPath(c.path)) heldFiles.set(c.path, readFileSync(join(tspace.path, c.path)));
         } finally {
           await tspace.destroy().catch(() => {});
@@ -119,7 +138,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         if (!heldFiles.size) heldOut = { state: "not run", reason: "the tester agent wrote no tests" };
       }
 
-      space = await provider.create(t.id, run.base);
+      space = await provider.create(t.id, base, "", t.space ?? undefined);
       let res!: AgentResult;
       let feedback: { rate: number } | undefined;
       for (let round = 1; round <= ROUNDS; round++) {
@@ -136,7 +155,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         feedback = { rate: r.rate };
       }
 
-      let tests = await testChanges(space, run.base);
+      let tests = await testChanges(space, base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
       // After the commit, so whatever the gate writes stays out of the branch and the tests fact.
@@ -146,7 +165,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       if (t.level === "careful" && committed) {
         const sp = space;
         ({ review, gate } = await carefulReview({
-          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, rules: (r) => rulesFor(agentName(r)), space: sp, provider,
+          taskId: t.id, brief: t.goal, level: t.level, base, report: res.summary, rules: (r) => rulesFor(agentName(r)), space: sp, provider,
           build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
           commit: (m) => sp.commit(branch, m),
@@ -158,7 +177,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
           const r = await runHeldOut(heldFiles, cfg.testCommand!, sp.path, ac.signal, onPid);
           heldOut = { state: r.rate >= bar ? "passed" : "failed", rate: r.rate, bar, rounds: heldOut.rounds, reason: "measured again after review fixes" };
         }
-        if (review.fixes) tests = await testChanges(sp, run.base);
+        if (review.fixes) tests = await testChanges(sp, base);
         // The person's rule: Careful is done only when the held-out bar is met, however the review went; no held-out run cannot meet it.
         if (review.state === "passed" && heldOut.state !== "passed")
           review = { ...review, state: "needs-you", reason: heldOut.state === "failed" ? `held-out tests at ${Math.round(heldOut.rate! * 100)}%, under the ${Math.round(bar * 100)}% bar` : `no held-out tests ran (${heldOut.reason})` };
@@ -207,12 +226,17 @@ export async function runFleet(o: FleetOptions): Promise<void> {
   try {
     for (;;) {
       while (active.size < run.concurrency) {
-        const t = store.claim(runId);
+        const t = store.claim(runId, (project) => place({ project } as Task)!);
         if (!t) break;
         const p = runTask(t).finally(() => active.delete(p));
         active.add(p);
       }
-      if (!active.size) break;
+      if (!active.size) {
+        if (!store.hasPending(runId)) break;
+        // Another run's tasks hold every space of the project; wait for one to free up.
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
       await Promise.race(active);
     }
   } finally {
