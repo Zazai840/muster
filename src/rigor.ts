@@ -22,7 +22,7 @@ const REPORT_HEADINGS = ["Intent", "What changed", "Verified", "Risk", "Not done
 
 export const rulesBlock = (rules?: string) => (rules ? `\n\n--- Repository rules (these win where they differ from the process above) ---\n${rules}` : "");
 
-const reportFormat = (level: Level) =>
+export const reportFormat = (level: Level) =>
   `${level === "quick" ? "A report is welcome" : "A report is required"}. Finish your last message with this, and nothing after it:
 Title: <type>(<scope>): <summary>   (type is feat, fix, chore, test, refactor, docs or perf; scope optional)
 ${REPORT_HEADINGS.map((h) => `## ${h}`).join("\n")}
@@ -108,7 +108,7 @@ export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; stat
   `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT.principal}\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}${rulesBlock(rules)}`;
 
 export const buildFixPrompt = (brief: string, level: Level, findings: string[], rules?: string) =>
-  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}${rulesBlock(rules)}`;
+  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\n${reportFormat(level)}${rulesBlock(rules)}`;
 
 export interface ReviewRead {
   kind: "pass" | "auto-fix" | "invalid";

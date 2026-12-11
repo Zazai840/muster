@@ -38,7 +38,7 @@ export function step(s: ReviewState, e: ReviewEvent): ReviewState {
       return { ...s, head: e.commit, fixes: s.fixes + 1, phase: "reviewing" };
     case "nofix":
       if (s.phase !== "fixing") throw bad();
-      return { ...s, phase: "failed" };
+      return { ...s, phase: "needs-you" };
     case "proof":
       if (s.phase !== "proving" || e.commit !== s.head || s.reviewed !== s.head) throw bad();
       // A failed or missing proof, or a question raised while reading it, waits for the person; it is not a failure of the review.

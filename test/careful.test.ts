@@ -31,7 +31,7 @@ async function careful(files: Record<string, string>, reviews: string[], opts: {
     builds++;
     return { summary: REPORT, ...usage };
   };
-  const agents = { other: opts.reviewAgent ?? builder };
+  const agents = { other: opts.reviewAgent ?? builder, codex: opts.reviewAgent ?? builder };
   await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: builder, agents });
   const task = store.tasks(id)[0];
   return { fx, task, calls, facts: JSON.parse(task.facts!) as Facts };
@@ -147,4 +147,43 @@ test("every role's prompt carries the repository rules for its own agent, and th
   assert.equal(prompts.length, 7);
   assert.ok(prompts.every(([, g]) => /RULE: tabs only/.test(g)), "builder, Senior, Principal, fix and proof prompts");
   assert.doesNotMatch(r.calls.filter((c) => c.role === "code")[1].goal, /same report/);
+});
+
+test("a Junior that disputes every finding and changes nothing leaves the task waiting, with its dispute shown; its fix report is what the next reviewer reads", async () => {
+  let builds = 0;
+  const r = await careful({ "muster.json": GATE }, ["Verdict: changes\n- [auto-fix] a.txt: wrong name"], {
+    build: (c) => { if (builds++ === 0) put(c.cwd, "a.txt", "x"); },
+  });
+  assert.equal(r.task.status, "needs-you");
+  assert.match(r.facts.review!.askYou[0], /The Junior disputes the findings and changed nothing: Title: feat: add it/);
+  const fix = r.calls.filter((c) => c.role === "code")[1];
+  assert.match(fix.goal, /## Intent/, "the fix prompt asks for a report");
+});
+
+test("the fix round's report reaches the next review", async () => {
+  const r = await careful({ "muster.json": GATE }, ["Verdict: changes\n- [auto-fix] a.txt: needs b"], {
+    build: (c, n) => put(c.cwd, n === 0 ? "a.txt" : "b.txt", "x"),
+  });
+  const second = r.calls.filter((c) => c.role === "review")[2];
+  assert.match(second.goal, /--- The Junior's report ---\nTitle: feat: add it/);
+});
+
+test("roles apply to Careful tasks only: a default task builds with the run's agent even when muster.json names a Junior", async () => {
+  const fx = fixtureRepo([], { "muster.json": '{"roles":{"junior":"other"}}' });
+  const store = new Store(join(fx.dir, ".muster", "muster.db"));
+  const id = store.createRun("claude", 1, await currentCommit(fx.dir), ["add a"]);
+  const who: string[] = [];
+  const mk = (n: string): Agent => async (c) => (who.push(n), put(c.cwd, "a.txt", "x"), { summary: REPORT, ...usage });
+  await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: mk("run"), agents: { other: mk("other") } });
+  assert.deepEqual(who, ["run"]);
+});
+
+test("the first build gets the rules chosen for the Junior's own agent, not the run's", async () => {
+  const seen: string[] = [];
+  const codex: Agent = async (c) => (c.role === "review" ? { summary: "Verdict: pass", ...usage } : (seen.push(c.goal), put(c.cwd, "a.txt", "x"), { summary: REPORT, ...usage }));
+  const cfg = '{"gate":"true","roles":{"junior":"codex"}}';
+  await careful({ "muster.json": cfg, "AGENTS.md": "RULE: tabs only" }, [], { reviewAgent: codex });
+  await careful({ "muster.json": cfg, "CLAUDE.md": "RULE: claude file" }, [], { reviewAgent: codex });
+  assert.doesNotMatch(seen[0], /RULE:/, "codex reads AGENTS.md itself, so the prompt must not repeat it");
+  assert.match(seen[1], /RULE: claude file/, "codex does not read CLAUDE.md");
 });

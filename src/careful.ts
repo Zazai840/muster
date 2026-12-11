@@ -31,7 +31,7 @@ export interface CarefulInput {
   gate(): Promise<GateFact>;
 }
 
-/** The Junior builds; the Senior and the Principal review in fresh spaces, the Principal also judging the Senior's findings; auto-fix findings go back to the Junior, then one gate run is read by the Principal. Sends auto-fix findings back to the builder, then reads one gate run. */
+/** The Junior builds; the Senior and the Principal review in fresh spaces, the Principal also judging the Senior's findings; auto-fix findings go back to the Junior, then one gate run is read by the Principal. */
 export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFact; gate: GateFact }> {
   let s: ReviewState = startReview(await i.space.head());
   let from = i.base;
@@ -39,6 +39,7 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
   const askYou: string[] = [];
   let findings: string[] = [];
   let reason: string | undefined;
+  let report = i.report;
 
   /** Runs the reviewer on `commit` in a space made from it; a reviewer that changes a file voids its own verdict. */
   async function consult(role: Role, prompt: string, commit: string) {
@@ -54,11 +55,11 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
   /** Senior first; the Principal then reads the diff and the Senior's findings and may reject some. Either failing to give a verdict fails the review. */
   async function panel(commit: string, diff: string): Promise<ReviewRead> {
     const invalid: ReviewRead = { kind: "invalid", autoFix: [], askYou: [], rejects: [] };
-    const sOut = await consult("senior", buildReviewPrompt(i.brief, "senior", diff, i.report, [], i.rules("senior")), commit);
+    const sOut = await consult("senior", buildReviewPrompt(i.brief, "senior", diff, report, [], i.rules("senior")), commit);
     const sen = sOut === null ? invalid : parseReview(sOut);
     if (sen.kind === "invalid") return invalid;
     const items = [...sen.autoFix.map((t) => ({ t, auto: true })), ...sen.askYou.map((t) => ({ t, auto: false }))];
-    const pOut = await consult("principal", buildReviewPrompt(i.brief, "principal", diff, i.report, items.map((x) => x.t), i.rules("principal")), commit);
+    const pOut = await consult("principal", buildReviewPrompt(i.brief, "principal", diff, report, items.map((x) => x.t), i.rules("principal")), commit);
     const pri = pOut === null ? invalid : parseReview(pOut);
     if (pri.kind === "invalid") return invalid;
     const kept = items.filter((_, n) => !pri.rejects.includes(n + 1));
@@ -77,10 +78,14 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
       s = step(s, { t: "review", commit: s.head, kind: read.kind, ask: read.askYou.length });
       if (s.phase === "failed" && read.kind === "auto-fix") reason = `review still had findings after ${s.fixes} fixes`;
     } else {
-      await i.build(buildFixPrompt(i.brief, i.level, findings, i.rules("junior")));
+      const fix = await i.build(buildFixPrompt(i.brief, i.level, findings, i.rules("junior")));
+      report = fix.summary;
       const changed = await i.commit(`fix: address review findings (round ${s.fixes + 1})`);
       s = changed ? step(s, { t: "fixed", commit: await i.space.head() }) : step(s, { t: "nofix" });
-      if (!changed) reason = "the builder changed nothing for the findings";
+      if (!changed) {
+        reason = "the Junior changed nothing for the findings";
+        askYou.push(`The Junior disputes the findings and changed nothing: ${fix.summary.trim().slice(-600) || "(no report)"}`);
+      }
     }
   }
 

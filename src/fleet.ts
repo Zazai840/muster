@@ -93,12 +93,14 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       const agentsMd = await fileAtCommit(repo, run.base, "AGENTS.md");
       const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
       const rulesFor = (agentName: string) => (agentName === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
-      const rules = rulesFor(run.agent);
+      // Roles apply to Careful tasks only; every other level builds with the run's agent.
+      const rolesOn = t.level === "careful";
+      const agentName = (r: Role) => (rolesOn ? cfg.roles?.[r] : undefined) ?? run.agent;
+      const rules = rulesFor(agentName("junior"));
       const bar = BAR[t.level];
       const roleAgent = (r: Role): Agent => {
-        const name = cfg.roles?.[r];
-        const a = name ? (o.agents ?? AGENTS)[name] : agent;
-        if (!a) throw new Error(`unknown agent for the ${r}: ${name}`);
+        const a = agentName(r) === run.agent ? agent : (o.agents ?? AGENTS)[agentName(r)];
+        if (!a) throw new Error(`unknown agent for the ${r}: ${agentName(r)}`);
         return a;
       };
 
@@ -144,7 +146,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       if (t.level === "careful" && committed) {
         const sp = space;
         ({ review, gate } = await carefulReview({
-          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, rules: (r) => rulesFor(cfg.roles?.[r] ?? run.agent), space: sp, provider,
+          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, rules: (r) => rulesFor(agentName(r)), space: sp, provider,
           build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
           commit: (m) => sp.commit(branch, m),
