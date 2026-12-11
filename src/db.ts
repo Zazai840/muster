@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { procStart, sameProcess } from "./proc.ts";
 import { parseGoalLine, type Level } from "./rigor.ts";
 import type { Route, Unsure } from "./route.ts";
+import type { Proposal } from "./proposals.ts";
 
 /** Where Muster keeps its one store; MUSTER_HOME moves it (tests use a folder of their own). */
 export const musterHome = () => process.env.MUSTER_HOME || join(homedir(), ".muster");
@@ -108,6 +109,9 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS missions (
   id INTEGER PRIMARY KEY, goal TEXT NOT NULL, jobs TEXT NOT NULL, state TEXT NOT NULL,
   run_id INTEGER, agent TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS proposals (
+  id INTEGER PRIMARY KEY, goal TEXT NOT NULL, state TEXT NOT NULL, versions TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '[]',
+  picked INTEGER, mission_id INTEGER, error TEXT, agent TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
@@ -199,6 +203,29 @@ export class Store {
 
   setMission(id: number, state: Mission["state"], runId: number | null = null) {
     this.db.prepare("UPDATE missions SET state=?, run_id=? WHERE id=?").run(state, runId, id);
+  }
+
+  addProposal(goal: string, options: Proposal["versions"][number], agent: string): number {
+    const now = Date.now();
+    const r = this.db.prepare("INSERT INTO proposals (goal, state, versions, agent, created_at, updated_at) VALUES (?,'ready',?,?,?,?)").run(goal, JSON.stringify([options]), agent, now, now);
+    return Number(r.lastInsertRowid);
+  }
+
+  proposals(): Proposal[] {
+    type Row = Omit<Proposal, "versions" | "notes"> & { versions: string; notes: string };
+    return (this.db.prepare("SELECT * FROM proposals ORDER BY id").all() as unknown as Row[]).map((p) => ({ ...p, versions: JSON.parse(p.versions), notes: JSON.parse(p.notes) }));
+  }
+
+  proposal(id: number): Proposal | undefined {
+    return this.proposals().find((p) => p.id === id);
+  }
+
+  /** Changes a proposal's state, and optionally its versions, notes, pick, mission or error; `error` is cleared unless given. */
+  setProposal(id: number, state: Proposal["state"], f: Partial<Pick<Proposal, "versions" | "notes" | "picked" | "mission_id" | "error">> = {}) {
+    const p = this.proposal(id)!;
+    this.db
+      .prepare("UPDATE proposals SET state=?, versions=?, notes=?, picked=?, mission_id=?, error=?, updated_at=? WHERE id=?")
+      .run(state, JSON.stringify(f.versions ?? p.versions), JSON.stringify(f.notes ?? p.notes), f.picked ?? p.picked, f.mission_id ?? p.mission_id, f.error ?? null, Date.now(), id);
   }
 
   runIds(): number[] {

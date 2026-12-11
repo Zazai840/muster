@@ -21,6 +21,7 @@ export interface GithubView {
 const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
 import { AGENTS, type Agent } from "./agents.ts";
 import { askBar, progress, type Counts } from "./mission.ts";
+import { approveOption, hold, propose, settleStale, startRevision } from "./proposals.ts";
 
 export interface Settings {
   theme: "system" | "dark" | "light";
@@ -152,6 +153,7 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     inbox: box,
     team,
     missions,
+    proposals: store.proposals(),
     spendToday,
     projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, store.latestRunId()) as Slot[], setup: setups.get(p.name) as SetupView | null })),
     github,
@@ -162,7 +164,7 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
 export type Snapshot = ReturnType<typeof snapshot>;
 
 export interface Notice {
-  kind: "question" | "flag";
+  kind: "question" | "flag" | "proposal";
   id: number;
   title: string;
   text: string;
@@ -176,7 +178,10 @@ export function notices(before: Snapshot, after: Snapshot): Notice[] {
   for (const i of after.inbox.flagged) if (!flagSeen.has(i.id)) out.push({ kind: "flag", id: i.id, title: i.title, text: i.flag! });
   const flagged = new Set(after.inbox.flagged.map((i: Item) => i.id));
   for (const r of after.team) if (r.state === "Waits on you" && !flagged.has(r.id) && !askSeen.has(r.id)) out.push({ kind: "question", id: r.id, title: r.job, text: "An agent asks something." });
-  return out.filter((n) => after.settings.notify[n.kind === "flag" ? "flag" : "question"]);
+  // A proposal is ready when it is new, or when a revision brought a new version back.
+  const versions = new Map(before.proposals.map((p) => [p.id, p.versions.length]));
+  for (const p of after.proposals) if (p.state !== "revising" && p.versions.length > (versions.get(p.id) ?? 0)) out.push({ kind: "proposal", id: p.id, title: p.goal, text: p.versions.length > 1 ? "A revised proposal is ready." : "A proposal is ready." });
+  return out.filter((n) => after.settings.notify[n.kind === "flag" ? "flag" : n.kind]);
 }
 
 const UI = join(import.meta.dirname, "ui");
@@ -221,6 +226,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
   const fixer = conflictFixer(o.store, { agents: o.agents });
   const agentName = o.agent ?? "claude";
   const drivers = new Set<Promise<void>>();
+  const approving = new Set<number>();
   // A sent-back result or a started mission is a run; this service drives it unless another process is already running that run.
   const driving = new Set<number>();
   const kick = (runId: number) => {
@@ -241,6 +247,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     kick(runId);
   };
 
+  settleStale(o.store);
   const git = o.github ?? ghCli;
   const setups = new Setups();
   /** Which GitHub repo each new project came from, for a retry of its fetch. */
@@ -408,6 +415,13 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
       if (url.pathname === "/api/ask") {
         const agent = (o.agents ?? AGENTS)[agentName];
         if (!agent) throw new Error(`unknown agent: ${agentName}`);
+        // "Propose ..." asks an agent for options to compare instead of starting work.
+        const asked = /^propose\b[:\s]*(.*)$/is.exec(String(body.text ?? "").trim());
+        if (asked) {
+          const proposal = await propose({ store: o.store, agent, agentName }, asked[1]);
+          refresh();
+          return send(res, 200, { kind: "proposal", proposal });
+        }
         const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
         refresh();
         return send(res, 200, r);
@@ -416,6 +430,30 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         if (o.store.mission(id)?.state !== "proposed") throw new Error(`mission ${id} is not waiting for approval`);
         if (url.pathname.endsWith("approve")) start(id);
         else o.store.setMission(id, "dropped");
+        refresh();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname.startsWith("/api/proposals/")) {
+        const agent = (o.agents ?? AGENTS)[agentName];
+        if (!agent) throw new Error(`unknown agent: ${agentName}`);
+        const deps = { store: o.store, agent, agentName };
+        const act = url.pathname.slice("/api/proposals/".length);
+        if (act === "hold") hold(o.store, id);
+        else if (act === "revise") {
+          const run = startRevision(deps, id, Array.isArray(body.notes) ? body.notes : []);
+          const d = run().finally(() => (drivers.delete(d), refresh()));
+          drivers.add(d);
+        } else if (act === "approve") {
+          if (approving.has(id)) throw new Error("This proposal is already being approved.");
+          approving.add(id);
+          try {
+            const r = await approveOption({ ...deps, start }, id, Number(body.option), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+            refresh();
+            return send(res, 200, r);
+          } finally {
+            approving.delete(id);
+          }
+        } else return send(res, 404, { error: "not found" });
         refresh();
         return send(res, 200, { ok: true });
       }

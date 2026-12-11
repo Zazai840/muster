@@ -1084,3 +1084,18 @@ where: card muster-ask-planner-open-design
 asked: Where one job is stopped (refines: A132)
 picked: In the Planner: a mission's jobs open under its bar, each with Stop
 where: card muster-ask-planner-open-design
+
+## A180 · proposals build · 2026-12-11
+asked: Proposals layout (three playable layouts, none recommended)
+shown: A Columns; B Strip and stage; C Two-up
+picked: A · Columns: every option is a column; all visible at once, each thin
+where: card proposals-layout
+
+## A181 · proposals build · 2026-12-11
+builder's calls, not asked, each open in design/screens/proposals.md:
+- Entry: a line starting "Propose" in the ask bar asks an agent for 1 to 4 options, each a mock-up (screens of labelled elements, some linking to another screen) or a diagram (boxes and arrows); the app draws them in its own look, so nothing an agent writes runs in the window.
+- Notes: Notes mode (click an element or highlight words opens a note box) and Try it mode (a linked element opens its screen); notes gather under the options and go together with Send notes; only the newest version takes notes.
+- Revising: the bar assumes a minute and stops at 90% (no agent reports progress); the text counts the time so far. A revision that fails returns to Ready with its old version and "Revising didn't finish: …".
+- Approve needs a pick; when Muster cannot tell the project it asks, as the ask bar does; the chosen option and the notes on it go to the Planner as the request.
+- Empty: "No proposals yet. Ask the bar to "Propose …" something."; the sidebar badge counts Ready proposals; a restart turns a stuck Revising back to Ready.
+where: proposals build

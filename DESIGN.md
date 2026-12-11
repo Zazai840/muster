@@ -113,6 +113,7 @@ components:
 - The sidebar shows a Merged today count. Settings is the last item of the sidebar, below it. [A144, A157]
 - The ask bar sits on every screen. [A34]
 - Inbox and Spaces use a list on the left and the full item on the right. [A8, A121]
+- Proposals uses a list on the left and, on the right, the options as equal columns side by side; old and new versions sit side by side inside each column. [A180]
 - Team is a full-width table. [A121]
 - Under 900 px wide, the sidebar collapses to icons, and list and detail stay side by side. [A118]
 - Spacing uses {spacing.sm}, {spacing.md}, {spacing.lg} and {spacing.xl} only. [A88]
@@ -153,7 +154,7 @@ components:
 - Don't ping: notify only for the four events. [A47, A55]
 
 ## Open
-- The layout of Proposals and Code
+- The layout of Code
 - The text-on-accent colours: no filled accent remains since all buttons became glass
 - A product whose look the person dislikes
 - The logo

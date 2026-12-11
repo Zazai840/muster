@@ -3,8 +3,8 @@ import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { killGroup } from "./proc.ts";
 
 /** `route`, `ask` and `plan` are single model calls that read and answer; they never change files. */
-export type Role = "code" | "tests" | "review" | "route" | "merge" | "ask" | "plan";
-const reads = (r?: Role) => r === "review" || r === "route" || r === "ask" || r === "plan";
+export type Role = "code" | "tests" | "review" | "route" | "merge" | "ask" | "plan" | "propose" | "revise";
+const reads = (r?: Role) => r === "review" || r === "route" || r === "ask" || r === "plan" || r === "propose" || r === "revise";
 
 export interface AgentCtx {
   /** The full prompt: the brief plus Muster's process text. */
@@ -74,6 +74,16 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
   if (role === "ask") return { summary: goal.includes("NOANSWER") ? "" : `Answer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
   // Splits the brief at semicolons, so a test names its jobs.
   if (role === "plan") return { summary: JSON.stringify({ jobs: goal.split(";").map((g) => g.trim()).filter(Boolean).map((g) => ({ goal: g })) }), costUsd: 0.003, inputTokens: 60, outputTokens: 20 };
+  // Proposes two options for the goal; a revision keeps them and marks each title with the notes it took.
+  if (role === "propose" || role === "revise") {
+    const base = role === "revise" ? JSON.parse(brief!).options : null;
+    const options = base ?? [
+      { title: "Short form", summary: `${goal}: one screen`, kind: "mockup", screens: [{ name: "Main", elements: [{ label: "Title" }, { label: "Open details", goTo: "Details" }] }, { name: "Details", elements: [{ label: "Back", goTo: "Main" }] }] },
+      { title: "Service", summary: `${goal}: through a service`, kind: "diagram", nodes: [{ label: "Window" }, { label: "Service" }, { label: "Store" }], edges: [[0, 1], [1, 2]] },
+    ];
+    if (base) for (const o of options) o.title = `${o.title.replace(/ \(revised\)$/, "")} (revised)`;
+    return { summary: JSON.stringify({ options }), costUsd: 0.004, inputTokens: 70, outputTokens: 30 };
+  }
   if (role === "review") return { summary: "Verdict: pass", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   if (role === "tests") {
     mkdirSync(`${cwd}/test`, { recursive: true });
@@ -117,7 +127,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       return child;
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
-    const readOnly = role === "route" || role === "ask" || role === "plan" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
+    const readOnly = role === "route" || role === "ask" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
     const run = async (resumeId?: string): Promise<AgentResult> => {
       const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess, ...(resumeId && { resume: resumeId }) };
       for await (const m of query({ prompt: goal, options })) {
