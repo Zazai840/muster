@@ -23,7 +23,7 @@ You film only your face. The screen clips are made; the cut adds them around you
 | 0:04 | You don't have time to write code... | Diagram, you in a corner circle |
 | 0:11 | Well, Muster's similar... | Planner clip |
 | 0:22 | You see proposals, progress... | Proposals, then Planner bars |
-| 0:29 | Each job runs one agent... | Terminal |
+| 0:29 | Each job runs one agent... | Proposals, one picked, approved |
 | 0:39 | Your inbox shows only... | Inbox |
 | 0:46 | And nothing merges by itself... | Approve and merge |
 | 0:50 | It runs on the Claude, Codex... | Settings |
