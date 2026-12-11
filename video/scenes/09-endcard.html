@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>Shot 9 · end card, waitlist</title>
+<link rel="stylesheet" href="shared.css">
+<style>.c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--xl);text-align:center}
+.word{font-size:96px;font-weight:600;letter-spacing:-.02em}.tagline{font-size:24px;color:var(--muted)}.cta{zoom:1.5}.url{font-size:20px;color:var(--muted)}</style>
+<body data-duration="5">
+<div class="glass-shape" style="width:520px;height:520px;left:-160px;top:-200px"></div><div class="glass-shape b" style="width:380px;height:380px;right:-60px;top:80px"></div><div class="glass-shape" style="width:300px;height:300px;left:200px;bottom:-140px"></div>
+<div class="c">
+ <div class="word spring-in" style="animation-delay:.2s">Muster</div>
+ <div class="tagline fade-in" style="animation-delay:.9s">Give the mission. Approve the work.</div>
+ <div class="cta btn main spring-in" style="animation-delay:1.5s;margin-top:var(--md)">Join the waitlist</div>
+ <div class="url fade-in" id="url" style="animation-delay:2.0s"></div>
+</div>
+<script src="shared.js"></script>
+<script>// The waitlist address is not decided yet; the cut passes it as ?url=… so it is never invented here.
+const u=new URLSearchParams(location.search).get("url");if(u)document.getElementById("url").textContent=u;</script>

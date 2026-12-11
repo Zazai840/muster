@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>Shot 4 · Proposals side by side, then the Planner bar</title>
+<link rel="stylesheet" href="shared.css">
+<style>.w{display:block;border-radius:4px;background:rgba(255,255,255,.12)}.grow{transform-origin:left;animation:grow 500ms ease-out both}@keyframes grow{from{transform:scaleX(0)}to{transform:none}}.stage .panel>div:nth-child(2){height:190px}.v1{animation:out 200ms ease 3.3s both}.v2{animation:fadein 240ms ease 3.6s both}@keyframes out{to{opacity:0}}</style>
+<body data-duration="7" data-shell="1" data-active="Proposals" data-merged="3">
+<template id="slot">
+<div class="stage v1">
+ <div style="display:flex;align-items:baseline;gap:var(--md);margin-bottom:var(--lg)"><h2>Checkout layout</h2><span class="muted">2 options</span></div>
+ <div style="display:flex;gap:var(--lg)">
+  <div class="panel spring-in" style="width:420px;padding:var(--lg);animation-delay:.3s"><div class="label" style="margin-bottom:var(--md)">Option A</div><div style="display:flex;flex-direction:column;gap:8px"><i class="w" style="height:14px;width:55%"></i><i class="w" style="height:28px"></i><i class="w" style="height:28px"></i><i class="w" style="height:28px"></i><i class="w" style="height:28px;width:40%;align-self:flex-end"></i></div><h3 style="margin-top:var(--lg)">One page</h3><div class="muted">Everything on one form</div></div>
+  <div class="panel spring-in" id="optb" style="width:420px;padding:var(--lg);animation:springin var(--big) var(--spring) .6s both, picked 200ms ease 2.0s both"><div class="label" style="margin-bottom:var(--md)">Option B</div><div style="display:flex;flex-direction:column;gap:12px"><div style="display:flex;gap:8px;align-items:center"><i class="w" style="width:16px;height:16px;border-radius:50%;background:rgba(255,255,255,.5)"></i><i class="w" style="width:48px;height:2px"></i><i class="w" style="width:16px;height:16px;border-radius:50%"></i><i class="w" style="width:48px;height:2px"></i><i class="w" style="width:16px;height:16px;border-radius:50%"></i></div><i class="w" style="height:28px"></i><i class="w" style="height:28px"></i><i class="w" style="height:28px;width:40%;align-self:flex-end"></i></div><h3 style="margin-top:var(--lg)">Three steps</h3><div class="muted">Address, payment, review</div></div>
+ </div>
+ <div style="display:flex;gap:var(--md);margin-top:var(--lg)"><span class="btn main fade-in" style="animation-delay:2.2s">Approve</span><span class="btn fade-in" style="animation-delay:2.2s">Hold</span></div>
+</div>
+<div class="stage v2">
+ <div style="display:flex;align-items:baseline;gap:var(--md);margin-bottom:var(--lg)"><h2>Planner</h2><span class="muted">3 missions</span></div>
+ <div style="display:flex;flex-direction:column;gap:var(--md);width:900px"><div class="panel spring-in" style="padding:var(--lg);animation-delay:3.9s"><div style="display:flex;justify-content:space-between;margin-bottom:var(--md)"><h3>Ship the new checkout flow</h3><span class="counts">5 done · 3 running · 2 waiting on you</span></div>
+<div class="bar" style="height:10px;gap:2px"><i class="grow" style="width:50.00%;background:var(--success);animation-delay:4.2s"></i><i class="grow" style="width:30.00%;background:var(--primary);animation-delay:4.4s"></i><i class="grow" style="width:20.00%;background:var(--warning);animation-delay:4.6s"></i></div></div><div class="panel spring-in" style="padding:var(--lg);animation-delay:4.4s"><div style="display:flex;justify-content:space-between;margin-bottom:var(--md)"><h3>Speed up search</h3><span class="counts">8 done · 2 running · 0 waiting on you</span></div>
+<div class="bar" style="height:10px;gap:2px"><i class="grow" style="width:80.00%;background:var(--success);animation-delay:4.7s"></i><i class="grow" style="width:20.00%;background:var(--primary);animation-delay:4.9s"></i><i class="grow" style="width:0.00%;background:var(--warning);animation-delay:5.1000000000000005s"></i></div></div><div class="panel spring-in" style="padding:var(--lg);animation-delay:4.9s"><div style="display:flex;justify-content:space-between;margin-bottom:var(--md)"><h3>Fix invoice rounding</h3><span class="counts">4 done · 0 running · 1 waiting on you</span></div>
+<div class="bar" style="height:10px;gap:2px"><i class="grow" style="width:80.00%;background:var(--success);animation-delay:5.2s"></i><i class="grow" style="width:0.00%;background:var(--primary);animation-delay:5.4s"></i><i class="grow" style="width:20.00%;background:var(--warning);animation-delay:5.6000000000000005s"></i></div></div></div>
+</div>
+<div class="tag">In design</div>
+</template>
+<style>@keyframes picked{to{border-color:var(--primary);background:var(--row-selected)}}</style>
+<script src="shared.js"></script>
+<script>const it=t=>document.querySelector('[data-item="'+t+'"]');window.onSeek=t=>{it("Proposals").classList.toggle("active",t<3.6);it("Planner").classList.toggle("active",t>=3.6);};</script>

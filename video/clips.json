@@ -1,0 +1,10 @@
+[
+  { "id": "02-diagram",  "shot": 2,   "start": "0:04", "seconds": 7,  "shows": "Diagram: you → principals → teams" },
+  { "id": "03-planner",  "shot": 3,   "start": "0:11", "seconds": 11, "shows": "Ask bar → Planner splits the mission into jobs, fanning into teams" },
+  { "id": "04-proposals","shot": 4,   "start": "0:22", "seconds": 7,  "shows": "Proposals side by side; Planner bar done · running · waiting on you" },
+  { "id": "05-terminal", "shot": 5,   "start": "0:29", "seconds": 10, "shows": "Terminal: muster run, then muster status with review" },
+  { "id": "06-inbox",    "shot": 6,   "start": "0:39", "seconds": 7,  "shows": "Inbox: 3 need you. · Tests ran: 212 passed." },
+  { "id": "07-approve",  "shot": 7,   "start": "0:46", "seconds": 4,  "shows": "Approve and merge; edge glow; Merged today +1" },
+  { "id": "08-settings", "shot": 8,   "start": "0:50", "seconds": 5,  "shows": "Settings › Subscriptions" },
+  { "id": "09-endcard",  "shot": 9,   "start": "0:55", "seconds": 5,  "shows": "End card: wordmark and the waitlist call to action" }
+]
