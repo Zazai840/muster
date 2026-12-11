@@ -11,7 +11,7 @@ muster resume                                         # after a crash: recover a
 ```
 
 Run it from inside a git repo with at least one commit (or pass `--repo DIR`). Each task gets a
-branch `muster/r<run>-t<task>` holding one commit. State lives in `.muster/muster.db`.
+branch `muster/r<run>-t<task>` holding one commit (a Careful task gets one more per review fix). State lives in `.muster/muster.db`.
 
 Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) and `ps` (checks that a saved process id is still the same process).
 
@@ -27,10 +27,23 @@ After the agent, Muster records these facts itself (shown under each task in `mu
 - **held-out tests**: with `testCommand` in `muster.json` (a command that takes test files as arguments, e.g. `node --test`), a tester agent writes tests from the goal alone in its own space; the coding agent never sees them. Muster runs them on the result and tells the coder only the pass percentage, up to 3 rounds. The bar is 70% Quick, 80% Default, 90% Careful. Without `testCommand`, no tester runs and the fact reads `not run`. Counts come from the runner's `pass`/`fail` summary lines; a runner that prints none is scored by exit code.
 - **report**: the agent's five-heading report (Intent, What changed, Verified, Risk, Not done) and its conventional commit title, which becomes the commit subject; `no report` when missing.
 
-Agents run no commands in local spaces; Muster runs the gate and the held-out tests itself, as you. Careful's independent reviewer is not built yet: Careful today means the 90% bar and its stricter process text.
+Agents run no commands in local spaces; Muster runs the gate and the held-out tests itself, as you.
+
+### Careful review
+
+A Careful task's committed work is reviewed before it can pass; nothing merges.
+
+1. A reviewer agent reads the work in a fresh space made from the commit. It is the agent named by `reviewer` in `muster.json` (`claude`, `codex` or `gemini`), else the builder's own agent in a new session. Reviewers are told to change nothing (Claude loses its edit and shell tools, Codex runs `--sandbox read-only`), and a review whose space changed counts as failed.
+2. Findings come back as `[auto-fix]` or `[ask-you]`. Auto-fix findings go to the builder in its own space; each fix becomes a commit and is reviewed on its own difference. After 3 fixes with findings left, the task fails.
+3. Once the code passes, Muster runs the gate once on the final commit and the reviewer reads that run. A failed gate fails the task; no gate leaves it waiting for you, since nothing was proved.
+4. `[ask-you]` findings stop the task as `needs-you`, with the questions shown under it in `muster status`.
+
+Only `done` means passed: a Careful task is `done` only when a passing review covers its final commit and the gate run passed. The rule lives in `src/review.ts`, a small state machine whose every legal event order up to the end of each path is checked in `test/review.test.ts`.
+
+Not yet built: separate Principal, Senior and Junior roles reviewing each other's work (today one reviewer, one builder), and a person's answer to an `ask-you` finding (it only waits).
 
 ```json
-{ "gate": "npm ci && npm test", "testCommand": "node --test" }
+{ "gate": "npm ci && npm test", "testCommand": "node --test", "reviewer": "codex" }
 ```
 
 ## Agents

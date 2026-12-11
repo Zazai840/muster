@@ -83,3 +83,32 @@ export function passRate(out: string): number | null {
   const total = n("pass") + n("fail") + n("cancelled");
   return total ? n("pass") / total : null;
 }
+
+const DIFF_CAP = 60_000;
+const clip = (s: string, cap: number) => (s.length > cap ? `${s.slice(0, cap)}\n[muster: ${s.length - cap} more characters cut; read the rest in the space]` : s);
+
+export const buildReviewPrompt = (brief: string, diff: string, report: string) =>
+  `${brief}\n\n--- Muster: your role ---\n${text("reviewer")}\n\n--- The builder's report ---\n${report || "(none)"}\n\n--- The difference to review ---\n${clip(diff, DIFF_CAP)}`;
+
+export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; state: string; exit?: number | null; tail?: string }) =>
+  `${brief}\n\n--- Muster: your role ---\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}`;
+
+export const buildFixPrompt = (brief: string, level: Level, findings: string[]) =>
+  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nAn independent reviewer found these in your work. Fix each one, and only these.\n${findings.map((f) => `- ${f}`).join("\n")}\n\nFinish with the same report as before.`;
+
+export interface ReviewRead {
+  kind: "pass" | "auto-fix" | "invalid";
+  autoFix: string[];
+  askYou: string[];
+}
+
+/** Fails closed: no verdict line, or "changes" with nothing to act on, is invalid, never a pass. */
+export function parseReview(out: string): ReviewRead {
+  const verdict = /^[\s*]*Verdict[\s*]*:[\s*]*(pass|changes)\b/im.exec(out)?.[1].toLowerCase();
+  const items = (tag: string) => [...out.matchAll(new RegExp(`^\\s*[-*]\\s*\\[${tag}\\]\\s*(.+)$`, "gim"))].map((m) => m[1].trim());
+  const autoFix = items("auto-fix");
+  const askYou = items("ask-you");
+  if (autoFix.length) return { kind: "auto-fix", autoFix, askYou };
+  if (!verdict || (verdict === "changes" && !askYou.length)) return { kind: "invalid", autoFix, askYou };
+  return { kind: "pass", autoFix, askYou };
+}

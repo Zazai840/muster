@@ -3,6 +3,7 @@ import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ export interface FleetOptions {
   runId: number;
   provider: SpaceProvider;
   agent?: Agent;
+  /** Agents by name; tests inject here. */
+  agents?: Record<string, Agent>;
   repo: string;
 }
 
@@ -19,6 +22,12 @@ export interface FleetOptions {
 const ROUNDS = 3;
 
 const sum = (a: number | null, b: number | null | undefined) => (a === null && (b ?? null) === null ? null : (a ?? 0) + (b ?? 0));
+
+async function testChanges(space: Space, base: string) {
+  const changed = await space.changes(base);
+  const by = (status: string) => changed.filter((c) => c.status === status && isTestPath(c.path)).map((c) => c.path);
+  return { added: by("A"), edited: by("M"), deleted: by("D") };
+}
 
 export const branchFor = (t: Pick<Task, "id" | "run_id">) => `muster/r${t.run_id}-t${t.id}`;
 
@@ -67,9 +76,9 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       total.outputTokens = sum(total.outputTokens, u.outputTokens);
     };
     const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
-    const call = async (ctx: Parameters<Agent>[0]) => {
+    const call = async (ctx: Parameters<Agent>[0], who: Agent = agent) => {
       try {
-        const r = await agent(ctx);
+        const r = await who(ctx);
         spend(r);
         return r;
       } catch (e) {
@@ -118,20 +127,41 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         feedback = { rate: r.rate };
       }
 
-      const changed = await space.changes(run.base);
-      const tests = {
-        added: changed.filter((c) => c.status === "A" && isTestPath(c.path)).map((c) => c.path),
-        edited: changed.filter((c) => c.status === "M" && isTestPath(c.path)).map((c) => c.path),
-        deleted: changed.filter((c) => c.status === "D" && isTestPath(c.path)).map((c) => c.path),
-      };
+      let tests = await testChanges(space, run.base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
       // After the commit, so whatever the gate writes stays out of the branch and the tests fact.
-      const gate = await runGate(cfg, space.path, ac.signal, onPid);
+      let gate: Facts["gate"];
+      let review: ReviewFact | undefined;
+      const runTheGate = () => runGate(cfg, space!.path, ac.signal, onPid);
+      if (t.level === "careful" && committed) {
+        const reviewer = cfg.reviewer ? (o.agents ?? AGENTS)[cfg.reviewer] : agent;
+        if (!reviewer) throw new Error(`unknown reviewer agent: ${cfg.reviewer}`);
+        const sp = space;
+        ({ review, gate } = await carefulReview({
+          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, space: sp, provider,
+          build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }),
+          review: (prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, reviewer),
+          commit: (m) => sp.commit(branch, m),
+          gate: runTheGate,
+        }));
+        ac.signal.throwIfAborted();
+        // The fixes changed files after the held-out run, so measure again.
+        if (review.fixes && heldFiles.size) {
+          const r = await runHeldOut(heldFiles, cfg.testCommand!, sp.path, ac.signal, onPid);
+          heldOut = { state: r.rate >= bar ? "passed" : "failed", rate: r.rate, bar, rounds: heldOut.rounds, reason: "measured again after review fixes" };
+        }
+        if (review.fixes) tests = await testChanges(sp, run.base);
+      } else {
+        gate = await runTheGate();
+        if (t.level === "careful") review = { state: "needs-you", commit: "", fixes: 0, askYou: [], reason: "the agent made no changes to review" };
+      }
       ac.signal.throwIfAborted();
-      const facts: Facts = { gate, tests, heldOut, report };
+      const facts: Facts = { gate, tests, heldOut, report, ...(review && { review }) };
+      const stopped = review && review.state !== "passed";
       store.update(t.id, {
-        status: "done",
+        status: review?.state === "failed" ? "failed" : stopped ? "needs-you" : "done",
+        error: review?.state === "failed" ? `review: ${review.reason}` : null,
         branch: committed ? branch : null,
         result: res.summary,
         facts: JSON.stringify(facts),
@@ -185,7 +215,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
 export function killTask(store: Store, id: number): string {
   const t = store.task(id);
   if (!t) return `no task ${id}`;
-  if (t.status === "done" || t.status === "failed" || t.status === "killed") return `task ${id} already ${t.status}`;
+  if (t.status === "done" || t.status === "failed" || t.status === "killed" || t.status === "needs-you") return `task ${id} already ${t.status}`;
   store.update(id, { kill_requested: 1 });
   const run = store.run(t.run_id);
   if (t.status === "pending" || !runAlive(run)) {

@@ -126,10 +126,11 @@ test("a code agent below the bar is told only the percentage, retries, and passe
 test("the careful bar of 90% fails a 50% change after three rounds and records it as failed", async () => {
   const agent: Agent = async (c) => {
     if (c.role === "tests") return write(c.cwd, "test/held.test.mjs", held("a.txt", "b.txt")), { summary: "", ...usage };
+    if (c.role === "review") return { summary: "Verdict: pass", ...usage };
     write(c.cwd, "a.txt", "a");
     return { summary: "", ...usage };
   };
-  const r = await runWith({ "muster.json": '{"testCommand":"node --test"}' }, ["careful: make a and b"], agent);
+  const r = await runWith({ "muster.json": '{"testCommand":"node --test","gate":"true"}' }, ["careful: make a and b"], agent);
   assert.deepEqual(r.facts[0].heldOut, { state: "failed", rate: 0.5, bar: 0.9, rounds: 3 });
   assert.equal(r.tasks[0].status, "done");
 });

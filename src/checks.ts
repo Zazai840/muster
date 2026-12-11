@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node
 import { dirname, join } from "node:path";
 import { killGroup } from "./proc.ts";
 import { passRate, type Report } from "./rigor.ts";
+import type { ReviewFact } from "./careful.ts";
 import { fileAtCommit } from "./space.ts";
 
 /** What a repo commits in muster.json. Read at the run's base commit, never from an agent's space. */
@@ -11,6 +12,8 @@ export interface Config {
   gate?: string;
   /** Runs held-out test files given as arguments, e.g. `node --test`. Without it no tester agent runs. */
   testCommand?: string;
+  /** Agent that reviews Careful work (claude, codex, gemini); else the builder's own agent in a fresh space. */
+  reviewer?: string;
 }
 
 export async function loadConfig(repo: string, base: string): Promise<Config> {
@@ -102,4 +105,6 @@ export interface Facts {
   tests: { added: string[]; edited: string[]; deleted: string[] };
   heldOut: HeldOutFact;
   report: Report;
+  /** Careful tasks only. */
+  review?: ReviewFact;
 }
