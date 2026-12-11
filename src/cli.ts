@@ -10,9 +10,12 @@ import { isLevel, type Level } from "./rigor.ts";
 import type { Facts } from "./checks.ts";
 import { killTask, recover, runFleet, type ProjectMap } from "./fleet.ts";
 import { approve, approveReady, drop, inbox } from "./inbox.ts";
+import { routeLines } from "./route.ts";
 
 const USAGE = `usage:
   muster run <goals.txt> [--agent claude|codex|gemini|fake] [--concurrency N] [--rigor quick|default|careful] [--repo DIR]
+  muster ask "<request>" [--agent ...] [--concurrency N] [--rigor ...] [--repo DIR]
+  muster assign <task-id> <project>
   muster project add <dir> [--name NAME] [--spaces N] [--aka a,b]
   muster project list
   muster project set <name> [--spaces N] [--aka a,b]
@@ -47,6 +50,7 @@ const wholeNumber = (v: string, what: string) => {
   return n;
 };
 const names = (v: string) => v.split(",").map((a) => a.trim()).filter(Boolean);
+const inside = (dir: string, top: string) => { const d = realpathSync(dir), t = realpathSync(top); return d === t || d.startsWith(t + "/"); };
 const sameDir = (a: string, b: string) => realpathSync(a) === realpathSync(b);
 
 /** The project a run in `repo` belongs to: the registered one for that folder, else a one-off named for the folder. */
@@ -98,11 +102,17 @@ function status(runId: number) {
   for (const t of tasks) {
     const tok = t.input_tokens === null ? "-" : `${t.input_tokens}/${t.output_tokens}`;
     console.log(
-      `${String(t.id).padEnd(5)} ${(t.project ?? "-").padEnd(12)} ${t.level.padEnd(8)} ${t.status.padEnd(9)} ${fmtCost(t.cost_usd).padEnd(10)} ${tok.padEnd(15)} ${t.branch ?? t.error ?? ""}`,
+      `${String(t.id).padEnd(5)} ${(t.project ?? "?").padEnd(12)} ${t.level.padEnd(8)} ${t.status.padEnd(9)} ${fmtCost(t.cost_usd).padEnd(10)} ${tok.padEnd(15)} ${t.branch ?? t.error ?? ""}`,
     );
+    if (t.route) {
+      const r = JSON.parse(t.route) as { how: string; why: string };
+      console.log(`      project: ${r.how}: ${r.why}`);
+      if (r.how === "unsure") console.log(`      choose with: muster assign ${t.id} <project>`);
+    }
     if (t.facts) console.log(`      ${factsLine(JSON.parse(t.facts))}`);
   }
-  for (const name of [...new Set(tasks.map((t) => t.project))]) {
+  // A task still waiting for a project holds no space anywhere.
+  for (const name of [...new Set(tasks.filter((t) => t.project !== null || !t.route).map((t) => t.project))]) {
     const m = name === null ? { spaces: run.concurrency } : (store.project(name) ?? { spaces: run.concurrency });
     console.log(`${name ?? "-"}: ${store.busy(name, runId).length} of ${m.spaces} spaces busy`);
   }
@@ -155,17 +165,28 @@ if (cmd === "project") {
     console.error(USAGE);
     process.exitCode = 2;
   }
-} else if (cmd === "run" && arg) {
+} else if ((cmd === "run" && arg) || (cmd === "ask" && arg)) {
   if (!AGENTS[values.agent!]) throw new Error(`unknown agent: ${values.agent}`);
-  const goals = readFileSync(arg, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  if (!goals.length) throw new Error(`${arg} holds no goals`);
+  const goals = cmd === "ask" ? [arg.trim()] : readFileSync(arg, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  if (!goals.length || !goals[0]) throw new Error(`${arg} holds no goals`);
   const concurrency = Number(values.concurrency);
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error(`--concurrency must be a whole number of 1 or more, got "${values.concurrency}"`);
   if (!isLevel(values.rigor!)) throw new Error(`--rigor must be quick, default or careful, got "${values.rigor}"`);
-  ignoreMusterDir(repo);
-  const base = await currentCommit(repo);
-  const runId = store.createRun(values.agent!, concurrency, base, goals, values.rigor as Level, { name: projectFor(repo, concurrency).name, base });
+  const inRepo = await currentCommit(repo).catch(() => null);
+  const registered = store.projects().find((p) => inside(repo, p.repo));
+  if (inRepo !== null && !registered) ignoreMusterDir(repo);
+  const oneOff = inRepo !== null && !registered ? { name: projectFor(repo, concurrency).name, base: inRepo } : undefined;
+  const tasks = await routeLines(goals, values.rigor as Level, {
+    cwd: realpathSync(repo), projects: store.projects(), agent: AGENTS[values.agent!], oneOff,
+    headOf: (name) => currentCommit(store.project(name)!.repo),
+  });
+  const runId = store.createRoutedRun(values.agent!, concurrency, inRepo ?? "", tasks);
   await drive(runId);
+} else if (cmd === "assign" && arg && arg2) {
+  const p = store.project(arg2);
+  if (!p) throw new Error(`no project ${arg2}`);
+  store.assign(Number(arg), p, await currentCommit(p.repo));
+  console.log(`Task ${arg} goes to ${p.name}. Start it with: muster resume`);
 } else if (cmd === "status") {
   const id = store.latestRunId();
   if (id === null) console.log("no runs yet");

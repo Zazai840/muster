@@ -5,6 +5,8 @@ Runs one coding agent per task, each in its own space, and tracks the whole flee
 ```
 muster run goals.txt --agent claude --concurrency 8   # one goal per line; # starts a comment
 muster run goals.txt --rigor careful                  # level for lines with no prefix
+muster ask "<request>"                                # route one request to its project, then run it
+muster assign <task> <project>                          # answer a task waiting for a project, then muster resume
 muster project add <dir> [--name web] [--spaces 4] [--aka site,frontend]   # give a repo its own spaces
 muster project list | set <name> --spaces N --aka a,b | remove <name>
 muster status                                         # project, state, branch, cost and tokens per task; spaces busy per project
@@ -78,7 +80,18 @@ takes the goal after `--`. A cloud provider is not built yet; development stays 
 
 ## Projects
 
-A project is a repo with a name, other names and a space count (default 2). A task starts only when its project has a free space and `--concurrency` allows it; a full project's tasks wait without slowing other projects. The count is tasks, so a Careful task's tester and review spaces never count against it. Registered projects keep their spaces ready: `<repo>/.muster/spaces/<name>/1..N` stay set up between tasks and are reset with `git checkout -f --detach <base>` and `git clean -fd`, so ignored files such as installs stay; tester and review spaces are always fresh. A run inside a repo that is not a project is a one-off project with `--concurrency` fresh spaces. Choosing a project from the words of a request is not built yet; `muster run` uses the project of `--repo`. Runs from the old per-repo `.muster/muster.db` are not carried over.
+A project is a repo with a name, other names and a space count (default 2). A task starts only when its project has a free space and `--concurrency` allows it; a full project's tasks wait without slowing other projects. The count is tasks, so a Careful task's tester and review spaces never count against it. Registered projects keep their spaces ready: `<repo>/.muster/spaces/<name>/1..N` stay set up between tasks and are reset with `git checkout -f --detach <base>` and `git clean -fd`, so ignored files such as installs stay; tester and review spaces are always fresh. A run inside a repo that is not a project is a one-off project with `--concurrency` fresh spaces. 
+### Routing a request
+
+`muster ask "<request>"` and each line of a goals file go to a project by the first step that answers:
+
+1. A leading `@name` (a name or other name), after any rigour prefix: `careful: @web fix the timeout`.
+2. The folder you ran from: a registered project's folder, else an unregistered repo, which runs as a one-off project.
+3. A project's name or other name as a whole word in the request, case-insensitive. Two projects named is not a pick; it goes to step 4.
+4. One call to the run's agent with no tools and no space, reading each project's README (first 40 lines), top-level files and last 20 commit subjects. It names one project, or several for a split (one task per project), and must say it is sure.
+5. Otherwise the task waits as `needs-you` with no project. `muster assign <task> <project>` puts it back to pending; `muster resume` starts it.
+
+`muster status` shows each task's project and how and why it was chosen. The routing call's cost is on the task. `muster assign` only reaches the latest run's `muster resume`. Runs from the old per-repo `.muster/muster.db` are not carried over.
 
 ## Crash recovery
 
