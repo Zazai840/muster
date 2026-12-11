@@ -8,12 +8,20 @@ muster run goals.txt --rigor careful                  # level for lines with no 
 muster status                                         # state, branch, cost and tokens per task
 muster kill <task-id>                                 # stop one agent (its whole process group)
 muster resume                                         # after a crash: recover and finish the run
+muster inbox [task-id]                                # flagged results one by one, then the ready pile; a result's detail
+muster approve <task-id>                              # merge one result
+muster approve-ready                                  # merge the whole ready pile in one press
+muster drop <task-id>                                 # discard a result
 ```
 
 Run it from inside a git repo with at least one commit (or pass `--repo DIR`). Each task gets a
 branch `muster/r<run>-t<task>` holding one commit (a Careful task gets one more per review fix). State lives in `.muster/muster.db`.
 
 Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) and `ps` (checks that a saved process id is still the same process).
+
+## Inbox
+
+Nothing merges by itself: only `approve` and `approve-ready` merge, and only results the person approves. A done or `needs-you` result reaches the inbox only when a gate ran on it (its proof); with no gate it stays out. Flagged results (failed gate, held-out tests under the bar, a review or the agent needing you, an incomplete report) are listed one by one with a first sentence saying why. The rest are the ready pile, which `approve-ready` merges in one press and which never holds a flagged result. A detail reads like a pull request (Why, What changed, After, then one proof line such as `Tests ran: 212 passed.`), with no diff; the branch holds the diff. Not built yet: Send back, and the agent-fixed merge conflict (a conflict leaves the result in the inbox, unmerged).
 
 ## Rigour levels
 

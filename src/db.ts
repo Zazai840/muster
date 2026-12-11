@@ -24,6 +24,9 @@ export interface Task {
   agent_pid: number | null;
   agent_started: string | null;
   kill_requested: number;
+  /** What the person did with the result: null while it waits for them. */
+  verdict: "merged" | "dropped" | null;
+  decided_at: number | null;
   started_at: number | null;
   finished_at: number | null;
 }
@@ -46,7 +49,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   level TEXT NOT NULL DEFAULT 'default', facts TEXT,
   status TEXT NOT NULL DEFAULT 'pending', branch TEXT, attempt INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL, input_tokens INTEGER, output_tokens INTEGER, result TEXT, error TEXT,
-  agent_pid INTEGER, agent_started TEXT, kill_requested INTEGER NOT NULL DEFAULT 0, started_at INTEGER, finished_at INTEGER);
+  agent_pid INTEGER, agent_started TEXT, kill_requested INTEGER NOT NULL DEFAULT 0, verdict TEXT, decided_at INTEGER, started_at INTEGER, finished_at INTEGER);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
@@ -64,6 +67,7 @@ export class Store {
     const cols = (this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name);
     if (!cols.includes("level")) this.db.exec("ALTER TABLE tasks ADD COLUMN level TEXT NOT NULL DEFAULT 'default'");
     if (!cols.includes("facts")) this.db.exec("ALTER TABLE tasks ADD COLUMN facts TEXT");
+    if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
   }
 
   /** Each goal line may start `quick:`, `default:` or `careful:`; otherwise it takes `level`. */

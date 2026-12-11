@@ -7,12 +7,17 @@ import { LocalProvider, currentCommit } from "./space.ts";
 import { isLevel, type Level } from "./rigor.ts";
 import type { Facts } from "./checks.ts";
 import { killTask, recover, runFleet } from "./fleet.ts";
+import { approve, approveReady, drop, inbox } from "./inbox.ts";
 
 const USAGE = `usage:
   muster run <goals.txt> [--agent claude|codex|gemini|fake] [--concurrency N] [--rigor quick|default|careful] [--repo DIR]
   muster status [--repo DIR]
   muster kill <task-id> [--repo DIR]
-  muster resume [--repo DIR]`;
+  muster resume [--repo DIR]
+  muster inbox [task-id] [--repo DIR]
+  muster approve <task-id> [--repo DIR]
+  muster approve-ready [--repo DIR]
+  muster drop <task-id> [--repo DIR]`;
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -100,6 +105,31 @@ if (cmd === "run" && arg) {
   if (id === null) throw new Error("no runs to resume");
   await recover(store, id, repo);
   await drive(id);
+} else if (cmd === "inbox") {
+  const id = store.latestRunId();
+  const box = id === null ? null : inbox(store, id);
+  const all = box ? [...box.flagged, ...box.ready] : [];
+  if (arg) console.log(all.find((i) => i.id === Number(arg))?.body ?? `task ${arg} is not in the inbox`);
+  else if (!box || !all.length) console.log("Nothing needs you. Start a mission?");
+  else {
+    console.log(`${box.flagged.length} need${box.flagged.length === 1 ? "s" : ""} you. Merged today: ${box.mergedToday}`);
+    for (const i of box.flagged) console.log(`  ${String(i.id).padEnd(4)} ${i.title}\n       ${i.flag}`);
+    if (box.ready.length) console.log(`Ready pile: ${box.ready.length} with proof and no flag. Approve with: muster approve-ready`);
+  }
+} else if (cmd === "approve" && arg) {
+  const r = await approve(store, repo, Number(arg));
+  console.log(r.ok ? "Merged." : r.error);
+  process.exitCode = r.ok ? 0 : 1;
+} else if (cmd === "approve-ready") {
+  const id = store.latestRunId();
+  const rs = id === null ? [] : await approveReady(store, repo, id);
+  const bad = rs.filter((r) => !r.ok);
+  console.log(`Merged ${rs.length - bad.length}.${bad.map((r) => `\n${(r as { error: string }).error}`).join("")}`);
+  process.exitCode = bad.length ? 1 : 0;
+} else if (cmd === "drop" && arg) {
+  const r = await drop(store, repo, Number(arg));
+  console.log(r.ok ? "Dropped." : r.error);
+  process.exitCode = r.ok ? 0 : 1;
 } else {
   console.error(USAGE);
   process.exitCode = 2;
