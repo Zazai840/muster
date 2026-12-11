@@ -27,8 +27,8 @@ test("readPlan keeps jobs that name a known project and refuses anything else", 
 
 // Intent: A133, A173, A174 - one bar of done, running, waiting on you; queued is the unfilled part; failed does not pin a mission.
 test("progress counts a mission's jobs by the Team table's states", () => {
-  const c = progress(["Merged", "Ready", "Running", "Queued", "Queued", "Waits on you", "Failed", "Stopped"]);
-  assert.deepEqual(c, { total: 8, done: 3, running: 1, waits: 2, finished: false });
+  const c = progress(["Merged", "Ready", "Running", "Queued", "Queued", "Waits on you", "Failed", "Stopped", "Merging", "Sent back"]);
+  assert.deepEqual(c, { total: 10, done: 4, running: 2, waits: 2, finished: false });
   assert.equal(progress(["Merged", "Failed", "Dropped"]).finished, true);
   assert.equal(progress(["Waits on you"]).finished, false);
 });

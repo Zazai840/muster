@@ -65,10 +65,11 @@ export interface Counts {
 export function progress(states: string[]): Counts {
   const n = (...s: string[]) => states.filter((x) => s.includes(x)).length;
   const waits = n("Waits on you", "Failed");
-  const running = n("Running");
+  // A result being merged is still the team at work.
+  const running = n("Running", "Merging");
   return {
     total: states.length,
-    done: n("Merged", "Dropped", "Ready", "Done", "Stopped"),
+    done: n("Merged", "Dropped", "Sent back", "Ready", "Done", "Stopped"),
     running,
     waits,
     finished: running + n("Queued") + n("Waits on you") === 0,
