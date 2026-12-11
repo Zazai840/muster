@@ -674,7 +674,7 @@ function renderCode() {
   const dis = S.offline ? " disabled" : "";
   main.innerHTML = `<div class="head"><h1>Code</h1><span class="muted titles">${esc(c.title)}</span><a class="link back" href="#inbox">Back to the Inbox</a></div>${banner()}
     <div class="split"><ul class="list panel" role="listbox" aria-label="Changed files">${files}</ul>
-    <section class="detail panel code" aria-label="${f ? esc(f.path) : "Changes"}"><h2 class="titles">${f ? esc(f.path) : "No changes"}</h2>
+    <section class="detail panel codeview" aria-label="${f ? esc(f.path) : "Changes"}"><h2 class="titles">${f ? esc(f.path) : "No changes"}</h2>
       <div class="diff">${body}${c.truncated && c.file === c.files.length - 1 ? `<p class="muted">The diff is long, so the end is cut.</p>` : ""}</div>
       <div class="actions"><button class="glass main" data-send-notes${total && !dis ? "" : " disabled"}>Send notes back</button><span class="muted">${total ? `${total} note${total === 1 ? "" : "s"}` : "Click a line to add a note."}</span></div>${err}
     </section></div>`;

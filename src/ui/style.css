@@ -219,7 +219,7 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .back { margin-left: auto; }
 .grow { flex: 1; min-width: 0; }
 /* Counts stay in text colour: success and danger on the selected row miss AA in light mode; the + and − already say which is which. */
-.detail.code { display: flex; flex-direction: column; }
+.detail.codeview { display: flex; flex-direction: column; }
 .diff { flex: 1; min-height: 0; overflow: auto; }
 .hunk + .hunk { margin-top: var(--md); padding-top: var(--md); border-top: 1px solid var(--panel-edge); }
 .dl { display: grid; grid-template-columns: var(--lg) 1fr; gap: var(--sm); padding: 2px var(--sm); border-radius: var(--radius); cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
@@ -230,4 +230,4 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .cnote.saved { flex-direction: row; align-items: center; }
 .cnote textarea { background: var(--glass); color: var(--text); border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: var(--sm); font: inherit; resize: vertical; }
 .row-btns { display: flex; gap: var(--sm); }
-.detail.code .actions { margin-top: var(--lg); }
+.detail.codeview .actions { margin-top: var(--lg); }
