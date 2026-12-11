@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { Store } from "../src/db.ts";
 import { startServe } from "../src/serve.ts";
-import { served } from "../test/helpers.ts";
+import { served, fixtureRepo } from "../test/helpers.ts";
+import { fakeAgent, type Agent, type AgentCtx } from "../src/agents.ts";
+import { LocalProvider, currentCommit } from "../src/space.ts";
+import { runFleet } from "../src/fleet.ts";
+import { writeFileSync, readFileSync } from "node:fs";
 import { seedMany } from "../test/seed.ts";
 
 const axe = createRequire(import.meta.url).resolve("axe-core");
@@ -50,7 +54,7 @@ test("inbox opens first with the flagged result, the ready pile and a pull-reque
   for (const h of ["Why", "What changed", "After"]) assert.match(detail, new RegExp(h));
   assert.match(detail, /Checks ran and failed\./);
   assert.equal(await page.getByText("Open in Code").count(), 0);
-  assert.equal(await page.getByRole("button", { name: /Send back/ }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: /Send back/ }).count(), 1);
   assert.equal(await page.getByRole("button", { name: /^Approve and merge/ }).count(), 1);
   await shot(page, "inbox-1280-dark");
   await done();
@@ -106,7 +110,7 @@ test("tab goes sidebar, list, detail, actions, and focus shows the 2 px blue rin
   const { s, done } = await served(4);
   const page = await open(s.url);
   const seen: string[] = [];
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 7; i++) {
     await page.keyboard.press("Tab");
     seen.push(await page.evaluate(() => { const e = document.activeElement!; return e.closest("nav") ? "sidebar" : e.closest(".list") ? "list" : e.closest(".detail") ? (e.closest(".actions") ? "actions" : "detail") : "other"; }));
   }
@@ -258,5 +262,103 @@ test("offline: a banner shows and deciding is disabled", async () => {
   await page.evaluate(() => dispatchEvent(new Event("offline")));
   assert.ok(await page.getByText("You're offline. Deciding waits until you're back.").isVisible());
   assert.equal(await page.getByRole("button", { name: /^Approve and merge/ }).isDisabled(), true);
+  await done();
+});
+
+/** Two finished results that both write shared files; the second is the one a test sends back or merges. Agents are scripted: no model runs. */
+async function scripted(verdict = "Verdict: pass") {
+  const fx = fixtureRepo([], { "muster.json": JSON.stringify({ gate: "printf '# pass 5\\n# fail 0\\n'" }) });
+  const home = mkdtempSync(join(tmpdir(), "muster-home-"));
+  const store = new Store(join(home, "muster.db"));
+  const calls: AgentCtx[] = [];
+  const agent: Agent = async (c) => {
+    calls.push(c);
+    if (c.role === "merge") return fakeAgent(c);
+    if (c.role === "review") return { summary: verdict, costUsd: 0.01, inputTokens: 1, outputTokens: 1 };
+    const k = /feature (\d+)/.exec(c.brief ?? "")![1];
+    const note = /note: (.*)$/m.exec(c.brief ?? "")?.[1];
+    await new Promise((ok) => setTimeout(ok, c.brief?.includes("note:") ? 300 : 0));
+    writeFileSync(join(c.cwd, `f${k}.txt`), note ? `${k}\n${note}\n` : `${k}\n`);
+    const title = `feat: add feature ${k}${note ? " again" : ""}`;
+    return { summary: `Title: ${title}\n## Intent\nPeople asked for feature ${k}.\n## What changed\nAdds f${k}.txt.\n## Verified\nRan the gate.\n## Risk\nlow\n## Not done\nnothing`, costUsd: 0.1, inputTokens: 1, outputTokens: 1, session: `s${k}` };
+  };
+  const slow: Agent = async (c) => (c.role === "merge" ? (await new Promise((ok) => setTimeout(ok, 1200)), agent(c)) : agent(c));
+  const id = store.createRun("claude", 2, await currentCommit(fx.dir), ["add feature 1", "add feature 2"]);
+  await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, agents: { claude: agent } });
+  const s = await startServe({ store, repo: fx.dir, home, pollMs: 50, agents: { claude: slow } });
+  return { fx, store, s, calls, done: async () => { await s.close(); store.close(); } };
+}
+
+// Intent: the goal - Send back (key s) beside Approve and merge: a note goes to the same agent on the result's branch; the result leaves the Inbox and returns only with new proof.
+test("send back: s opens the note, the result leaves the Inbox, the redo returns on its own proof, nothing merged", async () => {
+  const { s, fx, store, calls, done } = await scripted();
+  const head = fx.git("rev-parse", "HEAD");
+  const page = await open(s.url);
+  assert.equal(await page.locator('[role="option"]').count(), 3);
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  const title = await page.locator(".detail h2").innerText();
+  await page.keyboard.press("s");
+  assert.equal(await page.evaluate(() => document.activeElement!.id), "note");
+  await shot(page, "send-back-note-1280-dark");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#note").count(), 0);
+  await page.getByRole("button", { name: /^Send back/ }).click();
+  await page.getByRole("button", { name: "Send back", exact: true }).click();
+  assert.equal(await page.locator('[role="option"]').count(), 3, "an empty note sends nothing");
+  assert.match(await page.locator(".err").innerText(), /needs a note/);
+  await page.locator("#note").fill("also say hello");
+  await page.getByRole("button", { name: "Send back", exact: true }).click();
+  await page.waitForFunction((t) => ![...document.querySelectorAll('[role="option"]')].some((o) => o.textContent === t) , title);
+  assert.equal(fx.git("rev-parse", "HEAD"), head, "sending back merged something");
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].some((o) => /again/.test(o.textContent!)));
+  assert.equal(store.task(2)!.verdict, "sent-back");
+  const redo = calls.filter((c) => c.role === "code").at(-1)!;
+  assert.match(redo.brief!, /note: also say hello/);
+  assert.equal(redo.resume, "s2");
+  await shot(page, "send-back-returned-1280-dark");
+  await page.evaluate(() => (location.hash = "#team"));
+  await page.waitForSelector("tbody tr");
+  assert.ok((await page.locator("tbody tr td:first-child").allInnerTexts()).includes("Sent back"));
+  await done();
+});
+
+// Intent: A41, A71 - Approve and merge on a conflict: the same agent fixes it, a senior review agrees, and the merge lands under that approval; the fix shows in Team only (captain's answer 4).
+test("a forced conflict is fixed and merged under the one approval, with the fix visible in Team and not in the Inbox", async () => {
+  const { s, fx, done } = await scripted();
+  writeFileSync(join(fx.dir, "f1.txt"), "main\n");
+  fx.git("add", "-A");
+  fx.git("commit", "-qm", "main writes f1.txt too");
+  const page = await open(s.url);
+  await page.keyboard.press("j");
+  assert.match(await page.locator(".detail h2").innerText(), /feature 1/);
+  await page.getByRole("button", { name: /^Approve and merge/ }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].length <= 2);
+  assert.equal(await page.locator('[role="option"]').allInnerTexts().then((r) => r.filter((x) => /feature 1/.test(x)).length), 0, "the fix shows no Inbox row");
+  await page.evaluate(() => (location.hash = "#team"));
+  await page.getByText("Fixing a conflict").waitFor();
+  await shot(page, "conflict-fixing-team-1280-dark");
+  await page.waitForFunction(() => [...document.querySelectorAll("tbody td:first-child")].some((c) => c.textContent === "Merged"));
+  assert.equal(readFileSync(join(fx.dir, "f1.txt"), "utf8"), "main\n1\n");
+  assert.equal(fx.git("status", "--porcelain").trim(), "");
+  await shot(page, "conflict-merged-team-1280-dark");
+  await done();
+});
+
+// Intent: A71 - a review that does not agree leaves main alone and returns the result flagged, the reason as the first sentence.
+test("a conflict fix the senior review rejects returns the result to the Inbox flagged with the reason first", async () => {
+  const { s, fx, done } = await scripted("Verdict: changes\n- [ask-you] the second line replaced main's text");
+  writeFileSync(join(fx.dir, "f1.txt"), "main\n");
+  fx.git("add", "-A");
+  fx.git("commit", "-qm", "main writes f1.txt too");
+  const head = fx.git("rev-parse", "HEAD");
+  const page = await open(s.url);
+  await page.keyboard.press("j");
+  assert.match(await page.locator(".detail h2").innerText(), /feature 1/);
+  await page.getByRole("button", { name: /^Approve and merge/ }).click();
+  await page.getByRole("option", { name: /Flagged/ }).click();
+  assert.equal(await page.locator(".detail .flag-line").first().innerText(), "Flagged: the merge conflicted and the senior review did not agree with the fix: the second line replaced main's text.");
+  assert.equal(fx.git("rev-parse", "HEAD"), head);
+  await shot(page, "conflict-flagged-1280-dark");
   await done();
 });

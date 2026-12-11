@@ -3,7 +3,9 @@ import { promisify } from "node:util";
 import { Store, type Task } from "./db.ts";
 import type { Facts } from "./checks.ts";
 import { branchFor } from "./fleet.ts";
-import { deleteBranch } from "./space.ts";
+import { deleteBranch, git as spaceGit } from "./space.ts";
+import { step, waiting, type MergeState } from "./merge.ts";
+import type { ConflictFixer } from "./conflict.ts";
 
 const sh = promisify(execFile);
 const git = (repo: string, ...a: string[]) => sh("git", ["-c", "user.name=muster", "-c", "user.email=muster@localhost", ...a], { cwd: repo });
@@ -32,6 +34,7 @@ function proofLine(f: Facts): string | null {
 
 /** Why a result needs the person, as a sentence; undefined for one that does not. */
 function flagFor(t: Task, f: Facts): string | undefined {
+  if (f.returned) return `Flagged: ${f.returned}`;
   if (f.review && f.review.state !== "passed") return `Flagged: ${f.review.reason ?? "the review needs you"}.`.replace(/\.\.$/, ".");
   if (f.gate.state === "failed") return "Flagged: the checks fail.";
   if (f.heldOut.state === "failed") return `Flagged: held-out tests at ${pct(f.heldOut.rate!)}, under the ${pct(f.heldOut.bar!)} bar.`;
@@ -47,7 +50,7 @@ function section(report: string, heading: string): string {
 }
 
 function itemFor(t: Task): Item | null {
-  if ((t.status !== "done" && t.status !== "needs-you") || t.verdict || !t.branch || !t.facts) return null;
+  if ((t.status !== "done" && t.status !== "needs-you") || t.verdict || t.merging || !t.branch || !t.facts) return null;
   const f = JSON.parse(t.facts) as Facts;
   const proof = proofLine(f);
   if (!proof) return null;
@@ -80,16 +83,26 @@ const repoOf = (r: RepoFor, t: Task) => (typeof r === "string" ? r : r(t));
 
 export type Outcome = { ok: true } | { ok: false; error: string };
 
-/** The only place a result merges, and only for a result the person named: approve is never called by the fleet. */
-export async function approve(store: Store, repoFor: RepoFor, id: number): Promise<Outcome> {
+/**
+ * The only place a result merges, and only for a result the person named: approve is never called by the fleet.
+ * A conflict goes to `fixer` when there is one: the fix merges only if its review agrees, under this same approval.
+ */
+export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?: ConflictFixer): Promise<Outcome> {
   const t = store.task(id);
   if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
   const repo = repoOf(repoFor, t);
+  const title = (JSON.parse(t.facts!) as Facts).report.title ?? t.goal;
+  let s: MergeState = step(waiting(), { t: "approve" });
   try {
-    await git(repo, "merge", "--no-ff", "-m", (JSON.parse(t.facts!) as Facts).report.title ?? t.goal, t.branch!);
+    await git(repo, "merge", "--no-ff", "-m", title, t.branch!);
+    s = step(s, { t: "clean" });
   } catch {
+    const conflicted = (await git(repo, "diff", "--name-only", "--diff-filter=U").catch(() => ({ stdout: "" }))).stdout.trim() !== "";
     await git(repo, "merge", "--abort").catch(() => {});
-    return { ok: false, error: `Couldn't merge task ${id}: a conflict. Nothing changed.` };
+    if (!conflicted || !fixer) return { ok: false, error: `Couldn't merge task ${id}: a conflict. Nothing changed.` };
+    s = step(s, { t: "conflict" });
+    const r = await fixConflict(store, t, repo, fixer, s);
+    if (r.s.phase === "returned") return { ok: false, error: `Flagged: ${r.reason}` };
   }
   store.update(id, { verdict: "merged", decided_at: Date.now() });
   store.event(id, "merged");
@@ -97,10 +110,59 @@ export async function approve(store: Store, repoFor: RepoFor, id: number): Promi
   return { ok: true };
 }
 
+/** Fix, review, then land the fix; a result that does not make it all the way is flagged for the person with the reason. */
+async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictFixer, s: MergeState): Promise<{ s: MergeState; reason: string }> {
+  const flag = (why: string, to: MergeState) => {
+    const reason = `the merge conflicted and ${why.replace(/\.+$/, "")}.`;
+    store.update(t.id, { merging: null, facts: JSON.stringify({ ...(JSON.parse(store.task(t.id)!.facts!) as Facts), returned: reason }) });
+    store.event(t.id, "returned", { why });
+    return { s: to, reason };
+  };
+  store.update(t.id, { merging: "fixing" });
+  store.event(t.id, "conflict");
+  try {
+    const base = (await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim();
+    const fix = await fixer.fix(t, repo);
+    if (!("commit" in fix)) return flag(fix.reason, step(s, { t: "nofix" }));
+    s = step(s, { t: "fixed", commit: fix.commit });
+    store.update(t.id, { merging: "reviewing" });
+    const r = await fixer.review(t, repo, fix.commit);
+    s = step(s, { t: "review", commit: fix.commit, agrees: r.agrees });
+    if (s.phase === "returned") return flag(`the senior review did not agree with the fix: ${r.reason}`, s);
+    try {
+      // Fast-forward only: the fix was made on `base`, so a main that moved since lands nothing.
+      if ((await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base) throw new Error("the project moved on while the fix was made");
+      await git(repo, "merge", "--ff-only", fix.commit);
+    } catch (e) {
+      return flag(`the fix could not be merged: ${(e as Error).message.split("\n")[0]}`, step(s, { t: "failed" }));
+    }
+    s = step(s, { t: "landed", commit: fix.commit });
+    store.update(t.id, { merging: null });
+    return { s, reason: "" };
+  } catch (e) {
+    return flag(`the fix failed: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
+  } finally {
+    await deleteBranch(repo, `${branchFor(t)}-fix`);
+  }
+}
+
+/** The person's note goes back to the same agent, on this result's branch, as a new job; the result leaves the Inbox and a new one returns with its own proof. */
+export async function sendBack(store: Store, repoFor: RepoFor, id: number, note: string): Promise<Outcome & { newId?: number }> {
+  const t = store.task(id);
+  if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
+  if (!note.trim()) return { ok: false, error: "Say what to change: a send back needs a note." };
+  step(waiting(), { t: "send-back" });
+  const base = (await git(repoOf(repoFor, t), "rev-parse", t.branch!)).stdout.trim();
+  const newId = store.sendBack(t, note.trim(), base);
+  store.update(id, { verdict: "sent-back", decided_at: Date.now() });
+  store.event(id, "sent-back", { to: newId });
+  return { ok: true, newId };
+}
+
 /** The ready pile in one press. A flagged result is never in it. */
-export async function approveReady(store: Store, repo: RepoFor, runId: number): Promise<Outcome[]> {
+export async function approveReady(store: Store, repo: RepoFor, runId: number, fixer?: ConflictFixer): Promise<Outcome[]> {
   const out: Outcome[] = [];
-  for (const i of inbox(store, runId).ready) out.push(await approve(store, repo, i.id));
+  for (const i of inbox(store, runId).ready) out.push(await approve(store, repo, i.id, fixer));
   return out;
 }
 

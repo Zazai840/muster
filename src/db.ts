@@ -60,8 +60,14 @@ export interface Task {
   /** The kept-ready space the task holds while running, such as web/2. */
   space: string | null;
   /** What the person did with the result: null while it waits for them. */
-  verdict: "merged" | "dropped" | null;
+  verdict: "merged" | "dropped" | "sent-back" | null;
   decided_at: number | null;
+  /** The agent's conversation, so a send-back can resume it where the agent allows. */
+  session: string | null;
+  /** The result this task redoes after the person sent it back. */
+  parent: number | null;
+  /** Set while a merge conflict is being fixed: "fixing" or "reviewing". The result is out of the Inbox until it ends. */
+  merging: string | null;
   started_at: number | null;
   finished_at: number | null;
 }
@@ -106,6 +112,7 @@ export class Store {
     if (!cols.includes("level")) this.db.exec("ALTER TABLE tasks ADD COLUMN level TEXT NOT NULL DEFAULT 'default'");
     if (!cols.includes("facts")) this.db.exec("ALTER TABLE tasks ADD COLUMN facts TEXT");
     for (const c of ["project", "base", "route", "space"]) if (!cols.includes(c)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${c} TEXT`);
+    if (!cols.includes("session")) this.db.exec("ALTER TABLE tasks ADD COLUMN session TEXT; ALTER TABLE tasks ADD COLUMN parent INTEGER; ALTER TABLE tasks ADD COLUMN merging TEXT");
     if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
   }
 
@@ -215,6 +222,20 @@ export class Store {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+
+  /** A new task for the same run that redoes `from` on its branch tip, with the person's note. */
+  sendBack(from: Task, note: string, base: string): number {
+    const goal = `${from.goal}\n\nThe person sent this back with this note: ${note}`;
+    const r = this.db
+      .prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, session, parent) VALUES (?,?,?,?,?,?,?,?)")
+      .run(from.run_id, goal, from.level, from.project, base, from.route, from.session, from.id);
+    return Number(r.lastInsertRowid);
+  }
+
+  /** A service that died mid-fix leaves results hidden from the Inbox; its next start gives them back. */
+  clearMerging() {
+    this.db.exec("UPDATE tasks SET merging=NULL WHERE merging IS NOT NULL");
   }
 
   /** True while a task of this run could still start. */

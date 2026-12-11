@@ -1015,3 +1015,8 @@ where: card muster-desktop-open-design
 asked: Settings, first use and partial (subscriptions)
 picked: List only connected ones, with one Add subscription button. Settings has no search, so no results is not built
 where: card muster-desktop-open-design
+
+## A166 · desktop build · 2026-12-11
+asked: Where a merge-conflict fix and its senior review show
+picked: B · Team only: the Inbox shows only what needs you, the fix is out of sight
+where: card muster-desktop-plan (question 4)

@@ -30,7 +30,7 @@ export interface SpaceProvider {
   create(taskId: number, base: string, label?: string, keptReady?: string): Promise<Space>;
 }
 
-const git = (cwd: string, ...args: string[]) =>
+export const git = (cwd: string, ...args: string[]) =>
   sh("git", ["-c", "user.name=muster", "-c", "user.email=muster@localhost", ...args], { cwd });
 
 /** git worktrees inside `<repo>/.muster/spaces`; a project's numbered spaces sit in `<project>/<n>` there. Not isolated: the agent runs as the engineer. */

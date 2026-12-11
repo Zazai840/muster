@@ -108,3 +108,17 @@ test("muster kill stops one task's agent process group and the rest still finish
   assert.match((await finish(muster(fx.dir, ["kill", "2"]))).out, /already done/);
   s.close();
 });
+
+// Intent: Send back resumes the agent's session where the agent allows; Claude's session may not exist in the fresh space, so it must start fresh then.
+test("claude reports its session, resumes one when asked, and starts fresh when that session is not found", async () => {
+  const seen: any[] = [];
+  const agent = claudeAgent(async function* (a) {
+    seen.push(a.options.resume);
+    if (a.options.resume === "gone") throw new Error("no conversation found");
+    yield { type: "result", subtype: "success", result: "done", session_id: "s2" };
+  });
+  assert.equal((await agent(ctx("/w"))).session, "s2");
+  assert.equal((await agent({ ...ctx("/w"), resume: "s1" })).session, "s2");
+  assert.equal((await agent({ ...ctx("/w"), resume: "gone" })).summary, "done");
+  assert.deepEqual(seen, [undefined, "s1", "gone", undefined]);
+});
