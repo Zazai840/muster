@@ -12,7 +12,7 @@ muster resume                                         # after a crash: recover a
 Run it from inside a git repo with at least one commit (or pass `--repo DIR`). Each task gets a
 branch `muster/r<run>-t<task>` holding one commit. State lives in `.muster/muster.db`.
 
-Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step).
+Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) and `ps` (checks that a saved process id is still the same process).
 
 ## Agents
 
