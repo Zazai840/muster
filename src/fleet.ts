@@ -88,7 +88,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     const branch = branchFor(t);
     store.event(t.id, "started", { attempt: t.attempt });
     let space: Space | undefined;
-    const total: AgentResult = { summary: "", costUsd: null, inputTokens: null, outputTokens: null };
+    // A routed task already carries what the routing model call cost.
+    const total: AgentResult = { summary: "", costUsd: t.cost_usd, inputTokens: t.input_tokens, outputTokens: t.output_tokens };
     const spend = (u: Partial<AgentResult> = {}) => {
       total.costUsd = sum(total.costUsd, u.costUsd);
       total.inputTokens = sum(total.inputTokens, u.inputTokens);

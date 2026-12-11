@@ -7,7 +7,7 @@ export interface AgentCtx {
   goal: string;
   /** The brief alone; the fake agent builds its files from it. */
   brief?: string;
-  role?: "code" | "tests" | "review";
+  role?: "code" | "tests" | "review" | "route";
   cwd: string;
   signal: AbortSignal;
   /** True when the space keeps the agent away from the engineer's machine. */
@@ -47,6 +47,14 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
   await sleep(Number(process.env.MUSTER_FAKE_MS ?? 50), signal);
   if (goal.includes("FAIL")) throw new Error("fake agent asked to fail");
   const file = `${goal.replace(/\W+/g, "-").slice(0, 40)}.txt`;
+  if (role === "route") {
+    // Names the project whose description shares the most words with the request; a tie is "low".
+    const request = new Set((brief ?? "").toLowerCase().match(/[a-z]{4,}/g));
+    const score = prompt.split(/^## /m).slice(1).map((d) => ({ name: d.split(/[\s(]/)[0], hits: [...request].filter((w) => d.toLowerCase().includes(w)).length }));
+    score.sort((a, b) => b.hits - a.hits);
+    const sure = score[0] && score[0].hits > (score[1]?.hits ?? 0);
+    return { summary: JSON.stringify({ projects: sure ? [score[0].name] : [], confidence: sure ? "high" : "low" }), costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+  }
   if (role === "review") return { summary: "Verdict: pass", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   if (role === "tests") {
     mkdirSync(`${cwd}/test`, { recursive: true });
@@ -89,7 +97,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       return child;
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
-    const readOnly = role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
+    const readOnly = role === "route" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
     const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess };
     for await (const m of query({ prompt: goal, options })) {
       if (m.type !== "result") continue;
@@ -171,7 +179,7 @@ async function cliAgent(
 
 /** Codex CLI: `codex exec --json`. Tokens come from turn.completed events; no price is reported. */
 export const codexAgent: Agent = (ctx) =>
-  cliAgent(process.env.MUSTER_CODEX_BIN ?? "codex", ["exec", "--json", ...(ctx.role === "review" ? ["--sandbox", "read-only"] : ["--full-auto"]), "-C", ctx.cwd, "--", ctx.goal], ctx, (out) => {
+  cliAgent(process.env.MUSTER_CODEX_BIN ?? "codex", ["exec", "--json", ...(ctx.role === "review" || ctx.role === "route" ? ["--sandbox", "read-only"] : ["--full-auto"]), "-C", ctx.cwd, "--", ctx.goal], ctx, (out) => {
     let input = 0, output = 0, summary = "", seen = false;
     for (const e of jsonObjects(out)) {
       const u = e.usage ?? e.msg?.usage;
@@ -186,7 +194,7 @@ export const codexAgent: Agent = (ctx) =>
 export const geminiAgent: Agent = (ctx) =>
   cliAgent(
     process.env.MUSTER_GEMINI_BIN ?? "gemini",
-    ["-p", ctx.goal, "--output-format", "json", "--approval-mode", ctx.role === "review" ? "default" : ctx.isolated ? "yolo" : "auto_edit"],
+    ["-p", ctx.goal, "--output-format", "json", "--approval-mode", ctx.role === "review" || ctx.role === "route" ? "default" : ctx.isolated ? "yolo" : "auto_edit"],
     ctx,
     (out) => {
       const doc = jsonObjects(out)[0];

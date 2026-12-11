@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { procStart, sameProcess } from "./proc.ts";
 import { parseGoalLine, type Level } from "./rigor.ts";
+import type { Route, Unsure } from "./route.ts";
 
 /** Where Muster keeps its one store; MUSTER_HOME moves it (tests use a folder of their own). */
 export const musterHome = () => process.env.MUSTER_HOME || join(homedir(), ".muster");
@@ -17,6 +18,17 @@ export interface Project {
   /** How many tasks may work in this project at once; each has a kept-ready space `name/1..N`. */
   spaces: number;
   provider: "local";
+}
+
+/** One task of a routed run: `project` is null while it waits for the person. */
+export interface Routed {
+  goal: string;
+  level: Level;
+  project: string | null;
+  base: string | null;
+  route: Route | Unsure;
+  /** What the model call that routed it cost. */
+  usage?: { costUsd: number | null; inputTokens: number | null; outputTokens: number | null };
 }
 
 export type Status = "pending" | "running" | "done" | "needs-you" | "failed" | "killed";
@@ -43,7 +55,7 @@ export interface Task {
   project: string | null;
   /** The project's HEAD when the task was queued; the task builds on it. */
   base: string | null;
-  /** How and why the project was chosen. */
+  /** JSON of Route: how and why the project was chosen. */
   route: string | null;
   /** The kept-ready space the task holds while running, such as web/2. */
   space: string | null;
@@ -97,19 +109,41 @@ export class Store {
     if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
   }
 
-  /** Each goal line may start `quick:`, `default:` or `careful:`; otherwise it takes `level`. */
-  createRun(agent: string, concurrency: number, base: string, goals: string[], level: Level = "default", project?: { name: string; base: string }): number {
-    const now = Date.now();
+  private newRun(agent: string, concurrency: number, base: string): number {
     const run = this.db
       .prepare("INSERT INTO runs (agent, concurrency, base, pid, pid_started, created_at) VALUES (?,?,?,?,?,?)")
-      .run(agent, concurrency, base, process.pid, procStart(process.pid), now);
-    const runId = Number(run.lastInsertRowid);
+      .run(agent, concurrency, base, process.pid, procStart(process.pid), Date.now());
+    return Number(run.lastInsertRowid);
+  }
+
+  /** Each goal line may start `quick:`, `default:` or `careful:`; otherwise it takes `level`. */
+  createRun(agent: string, concurrency: number, base: string, goals: string[], level: Level = "default", project?: { name: string; base: string }): number {
+    const runId = this.newRun(agent, concurrency, base);
     const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base) VALUES (?,?,?,?,?)");
     for (const line of goals) {
       const g = parseGoalLine(line, level);
       ins.run(runId, g.goal, g.level, project?.name ?? null, project?.base ?? null);
     }
     return runId;
+  }
+
+  /** A run whose tasks were already routed. A task with no project waits as needs-you until `assign`. */
+  createRoutedRun(agent: string, concurrency: number, base: string, tasks: Routed[]): number {
+    const runId = this.newRun(agent, concurrency, base);
+    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, status, cost_usd, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?)");
+    for (const t of tasks)
+      ins.run(runId, t.goal, t.level, t.project, t.base, JSON.stringify(t.route), t.project ? "pending" : "needs-you", t.usage?.costUsd ?? null, t.usage?.inputTokens ?? null, t.usage?.outputTokens ?? null);
+    return runId;
+  }
+
+  /** Answers a task waiting for a project: it takes the project and goes back to pending. */
+  assign(id: number, project: Project, base: string) {
+    const t = this.task(id);
+    if (!t) throw new Error(`no task ${id}`);
+    if (t.status !== "needs-you" || t.project !== null) throw new Error(`task ${id} is not waiting for a project`);
+    const route: Route = { how: "assigned", why: `you assigned it to ${project.name}` };
+    this.update(id, { project: project.name, base, route: JSON.stringify(route), status: "pending" });
+    this.event(id, "assigned", { project: project.name });
   }
 
   run(id: number): Run {
