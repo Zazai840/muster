@@ -112,7 +112,27 @@ export class Store {
     mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     // WAL + busy timeout let `status` and `kill` run from other processes while a run writes.
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+    this.db.exec("PRAGMA busy_timeout=5000");
+    try {
+      this.db.exec("PRAGMA journal_mode=WAL");
+    } catch {
+      // Two processes switching a new file to WAL at once each hold a read lock and want the write lock; SQLite fails
+      // one at once instead of waiting, as waiting would deadlock. Holding no lock now, this second switch waits for the
+      // first to finish under the busy timeout and finds the file already WAL.
+      this.db.exec("PRAGMA journal_mode=WAL");
+    }
+    // One write transaction around create and migrate: two processes opening a new file at once would otherwise both read a column as missing and both add it.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.migrate();
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  private migrate() {
     this.db.exec(SCHEMA);
     // Databases made before rigour levels lack these columns.
     const cols = (this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name);
