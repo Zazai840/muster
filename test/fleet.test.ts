@@ -13,6 +13,24 @@ const open = (dir: string) => new Store(join(dir, ".muster", "muster.db"));
 const run = (dir: string, extra: string[] = [], env = {}) =>
   finish(muster(dir, ["run", join(dir, "goals.txt"), "--agent", "fake", "--concurrency", "6", ...extra], env));
 
+// Intent: bug fix - `muster run` and a second command (a test, `status`, `kill`) opening a new store at once made one fail with
+// "database is locked" or "duplicate column name", so the run died before recording its tasks.
+test("several processes opening a new store at the same moment all succeed and agree on its tables", async () => {
+  const db = new URL("../src/db.ts", import.meta.url).href;
+  const opener = `import { Store } from ${JSON.stringify(db)}; const s = new Store(process.argv[1]); console.log(s.db.prepare("PRAGMA journal_mode").get().journal_mode); s.close();`;
+  for (let round = 0; round < 10; round++) {
+    const path = join(fixtureRepo([]).dir, ".muster", "muster.db");
+    const opened = await Promise.all(Array.from({ length: 6 }, () => {
+      const p = spawn(process.execPath, ["--no-warnings", "--input-type=module", "-e", opener, path], { stdio: ["ignore", "pipe", "pipe"] });
+      return finish(p as ReturnType<typeof muster>);
+    }));
+    for (const o of opened) assert.deepEqual(o, { code: 0, out: "wal\n" });
+    const s = new Store(path);
+    assert.deepEqual(s.tasks(s.createRun("fake", 1, "", ["one"])).map((t) => t.goal), ["one"]);
+    s.close();
+  }
+});
+
 // Intent: "20 agents on a fixture repo finish with branches" and "cost recorded per task".
 test("20 agents finish, each with its own branch and recorded cost; a failing agent does not stop the rest", async () => {
   const fx = fixtureRepo([...goals(19), "FAIL on purpose"]);
