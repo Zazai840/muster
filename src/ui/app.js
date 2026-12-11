@@ -114,7 +114,7 @@ function renderInbox() {
     const noting = S.noting === cur.key;
     const note = noting ? `<div class="note"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea></div>` : "";
     const send = `<button class="glass" data-act="${noting ? "send-yes" : "send"}"${dis}>Send back<kbd>S</kbd></button>`;
-    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}<p><a class="link" href="#code/${cur.item.id}">Open in Code</a></p>${note}
+    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}<p><a class="textlink" href="#code/${cur.item.id}">Open in Code</a></p>${note}
       <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${send}${conf}</div>${err}`;
   }
   main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
@@ -650,7 +650,7 @@ function renderCode() {
   if (c.state === "loading") { main.innerHTML = `${head}<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>`; return; }
   if (c.state === "error" || c.state === "offline") {
     const msg = c.state === "offline" ? "You're offline. The code shows once you're back." : c.error;
-    main.innerHTML = `${head}<p class="err" role="alert">${esc(msg)} <a class="link" href="#inbox">Back to the Inbox</a></p>`;
+    main.innerHTML = `${head}<p class="err" role="alert">${esc(msg)} <a class="textlink" href="#inbox">Back to the Inbox</a></p>`;
     return;
   }
   const keepScroll = $(".diff")?.scrollTop ?? 0;
@@ -672,7 +672,7 @@ function renderCode() {
     : `<p class="muted">No changes.</p>`;
   const err = c.sendError ? `<p class="err" role="alert">${esc(c.sendError)}</p>` : "";
   const dis = S.offline ? " disabled" : "";
-  main.innerHTML = `<div class="head"><h1>Code</h1><span class="muted titles">${esc(c.title)}</span><a class="link back" href="#inbox">Back to the Inbox</a></div>${banner()}
+  main.innerHTML = `<div class="head"><h1>Code</h1><span class="muted titles">${esc(c.title)}</span><a class="textlink back" href="#inbox">Back to the Inbox</a></div>${banner()}
     <div class="split"><ul class="list panel" role="listbox" aria-label="Changed files">${files}</ul>
     <section class="detail panel codeview" aria-label="${f ? esc(f.path) : "Changes"}"><h2 class="titles">${f ? esc(f.path) : "No changes"}</h2>
       <div class="diff">${body}${c.truncated && c.file === c.files.length - 1 ? `<p class="muted">The diff is long, so the end is cut.</p>` : ""}</div>

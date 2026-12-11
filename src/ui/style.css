@@ -215,7 +215,7 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .ok { color: var(--success); }
 .ptools .chip[aria-pressed="true"], .mock-tabs .chip[aria-pressed="true"] { border-color: var(--text); font-weight: 600; }
 
-.link { color: var(--text); text-underline-offset: 3px; }
+.textlink { color: var(--text); text-underline-offset: 3px; }
 .back { margin-left: auto; }
 .grow { flex: 1; min-width: 0; }
 /* Counts stay in text colour: success and danger on the selected row miss AA in light mode; the + and − already say which is which. */
