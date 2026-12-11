@@ -5,6 +5,7 @@ import { join, extname } from "node:path";
 import { Store, activeMerge, musterHome, type Task } from "./db.ts";
 import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
+import { diffOf } from "./diff.ts";
 import { killTask, runFleet, type ProjectMap } from "./fleet.ts";
 import { sharedProvider } from "./space.ts";
 import { sameProcess } from "./proc.ts";
@@ -335,6 +336,14 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
       if (req.method === "GET" && url.pathname === "/api/repos") {
         if (gh.state !== "in") return send(res, 401, { error: "Sign in to GitHub first." });
         return send(res, 200, await git.repos());
+      }
+      if (req.method === "GET" && url.pathname === "/api/diff") {
+        const id = Number(url.searchParams.get("id"));
+        const t = o.store.task(id);
+        // Only a result waiting in the Inbox has a branch to read; a decided one's branch is gone.
+        const waiting = last.inbox.flagged.concat(last.inbox.ready).some((i) => i.id === id);
+        if (!t?.branch || !waiting) return send(res, 404, { error: "That result isn't in the Inbox any more." });
+        return send(res, 200, { title: last.inbox.flagged.concat(last.inbox.ready).find((i) => i.id === id)!.title, ...(await diffOf(repoFor(t), t.branch)) });
       }
       if (req.method === "GET") {
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
