@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { procStart } from "./proc.ts";
 import { parseGoalLine, type Level } from "./rigor.ts";
 
-export type Status = "pending" | "running" | "done" | "failed" | "killed";
+export type Status = "pending" | "running" | "done" | "needs-you" | "failed" | "killed";
 
 export interface Task {
   id: number;

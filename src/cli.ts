@@ -44,7 +44,9 @@ function factsLine(f: Facts): string {
   const held = h.state === "not run" ? `held-out: not run (${h.reason})` : `held-out: ${h.state} ${pct(h.rate!)} of ${pct(h.bar!)} bar, ${h.rounds} round${h.rounds === 1 ? "" : "s"}`;
   const r = f.report;
   const rep = r.state === "ok" ? "report: ok" : r.state === "no report" ? "report: no report" : `report: missing ${r.missing!.join(", ")}`;
-  return `${g} | tests +${n.added.length} ~${n.edited.length} -${n.deleted.length} | ${held} | ${rep}${r.title ? ` | ${r.title}` : ""}`;
+  const v = f.review;
+  const rev = v ? ` | review: ${v.state}${v.fixes ? `, ${v.fixes} fix${v.fixes === 1 ? "" : "es"}` : ""}${v.reason ? ` (${v.reason})` : ""}${v.askYou.length ? ` | for you: ${v.askYou.join("; ")}` : ""}` : "";
+  return `${g} | tests +${n.added.length} ~${n.edited.length} -${n.deleted.length} | ${held} | ${rep}${r.title ? ` | ${r.title}` : ""}${rev}`;
 }
 
 function status(runId: number) {

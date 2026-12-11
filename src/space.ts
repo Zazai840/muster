@@ -12,6 +12,10 @@ export interface Space {
   isolated: boolean;
   /** Files changed against `base`, staged first so new files count. Renames show as a delete plus an add. */
   changes(base: string): Promise<{ status: "A" | "M" | "D"; path: string }[]>;
+  /** The commit the space is on. */
+  head(): Promise<string>;
+  /** What changed from `from` to the space's commit, as a unified diff. */
+  diff(from: string): Promise<string>;
   /** Commits whatever the agent changed on `branch`. Returns false when nothing changed. */
   commit(branch: string, message: string): Promise<boolean>;
   destroy(): Promise<void>;
@@ -58,6 +62,8 @@ export class LocalProvider implements SpaceProvider {
         const { stdout } = await git(path, "-c", "core.quotePath=false", "diff", "--cached", "--name-status", "--no-renames", base);
         return stdout.split("\n").filter(Boolean).map((l) => ({ status: l[0] as "A" | "M" | "D", path: l.slice(2) }));
       },
+      head: async () => (await git(path, "rev-parse", "HEAD")).stdout.trim(),
+      diff: async (from) => (await sh("git", ["-C", path, "diff", from, "HEAD"], { maxBuffer: 64 * 1024 * 1024 })).stdout,
       async commit(branch, message) {
         await git(path, "add", "-A");
         const { stdout } = await git(path, "status", "--porcelain");

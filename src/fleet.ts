@@ -2,7 +2,8 @@ import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
-import { BAR, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ export interface FleetOptions {
   runId: number;
   provider: SpaceProvider;
   agent?: Agent;
+  /** Agents by name; tests inject here. */
+  agents?: Record<string, Agent>;
   repo: string;
 }
 
@@ -19,6 +22,12 @@ export interface FleetOptions {
 const ROUNDS = 3;
 
 const sum = (a: number | null, b: number | null | undefined) => (a === null && (b ?? null) === null ? null : (a ?? 0) + (b ?? 0));
+
+async function testChanges(space: Space, base: string) {
+  const changed = await space.changes(base);
+  const by = (status: string) => changed.filter((c) => c.status === status && isTestPath(c.path)).map((c) => c.path);
+  return { added: by("A"), edited: by("M"), deleted: by("D") };
+}
 
 export const branchFor = (t: Pick<Task, "id" | "run_id">) => `muster/r${t.run_id}-t${t.id}`;
 
@@ -67,9 +76,9 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       total.outputTokens = sum(total.outputTokens, u.outputTokens);
     };
     const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
-    const call = async (ctx: Parameters<Agent>[0]) => {
+    const call = async (ctx: Parameters<Agent>[0], who: Agent = agent) => {
       try {
-        const r = await agent(ctx);
+        const r = await who(ctx);
         spend(r);
         return r;
       } catch (e) {
@@ -83,8 +92,17 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       // Codex reads AGENTS.md itself; the Claude SDK and Gemini read neither AGENTS.md nor CLAUDE.md.
       const agentsMd = await fileAtCommit(repo, run.base, "AGENTS.md");
       const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
-      const rules = (run.agent === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
+      const rulesFor = (agentName: string) => (agentName === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
+      // Roles apply to Careful tasks only; every other level builds with the run's agent.
+      const rolesOn = t.level === "careful";
+      const agentName = (r: Role) => (rolesOn ? cfg.roles?.[r] : undefined) ?? run.agent;
+      const rules = rulesFor(agentName("junior"));
       const bar = BAR[t.level];
+      const roleAgent = (r: Role): Agent => {
+        const a = agentName(r) === run.agent ? agent : (o.agents ?? AGENTS)[agentName(r)];
+        if (!a) throw new Error(`unknown agent for the ${r}: ${agentName(r)}`);
+        return a;
+      };
 
       // Held-out tests: a tester agent writes them from the brief alone, in a space the code agent never sees.
       const heldFiles = new Map<string, Buffer>();
@@ -108,7 +126,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         // Shell runs resolve on abort instead of throwing, so a kill must be noticed here.
         ac.signal.throwIfAborted();
         const prompt = buildPrompt({ brief: t.goal, level: t.level, rules, heldOut: heldFiles.size > 0, feedback });
-        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid });
+        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid }, roleAgent("junior"));
         if (!heldFiles.size) break;
         const r = await runHeldOut(heldFiles, cfg.testCommand!, space.path, ac.signal, onPid);
         ac.signal.throwIfAborted();
@@ -118,20 +136,42 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         feedback = { rate: r.rate };
       }
 
-      const changed = await space.changes(run.base);
-      const tests = {
-        added: changed.filter((c) => c.status === "A" && isTestPath(c.path)).map((c) => c.path),
-        edited: changed.filter((c) => c.status === "M" && isTestPath(c.path)).map((c) => c.path),
-        deleted: changed.filter((c) => c.status === "D" && isTestPath(c.path)).map((c) => c.path),
-      };
+      let tests = await testChanges(space, run.base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
       // After the commit, so whatever the gate writes stays out of the branch and the tests fact.
-      const gate = await runGate(cfg, space.path, ac.signal, onPid);
+      let gate: Facts["gate"];
+      let review: ReviewFact | undefined;
+      const runTheGate = () => runGate(cfg, space!.path, ac.signal, onPid);
+      if (t.level === "careful" && committed) {
+        const sp = space;
+        ({ review, gate } = await carefulReview({
+          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, rules: (r) => rulesFor(agentName(r)), space: sp, provider,
+          build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
+          review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
+          commit: (m) => sp.commit(branch, m),
+          gate: runTheGate,
+        }));
+        ac.signal.throwIfAborted();
+        // The fixes changed files after the held-out run, so measure again.
+        if (review.fixes && heldFiles.size) {
+          const r = await runHeldOut(heldFiles, cfg.testCommand!, sp.path, ac.signal, onPid);
+          heldOut = { state: r.rate >= bar ? "passed" : "failed", rate: r.rate, bar, rounds: heldOut.rounds, reason: "measured again after review fixes" };
+        }
+        if (review.fixes) tests = await testChanges(sp, run.base);
+        // The person's rule: Careful is done only when the held-out bar is met, however the review went; no held-out run cannot meet it.
+        if (review.state === "passed" && heldOut.state !== "passed")
+          review = { ...review, state: "needs-you", reason: heldOut.state === "failed" ? `held-out tests at ${Math.round(heldOut.rate! * 100)}%, under the ${Math.round(bar * 100)}% bar` : `no held-out tests ran (${heldOut.reason})` };
+      } else {
+        gate = await runTheGate();
+        if (t.level === "careful") review = { state: "needs-you", commit: "", fixes: 0, askYou: [], reason: "the agent made no changes to review" };
+      }
       ac.signal.throwIfAborted();
-      const facts: Facts = { gate, tests, heldOut, report };
+      const facts: Facts = { gate, tests, heldOut, report, ...(review && { review }) };
+      const stopped = review && review.state !== "passed";
       store.update(t.id, {
-        status: "done",
+        status: review?.state === "failed" ? "failed" : stopped ? "needs-you" : "done",
+        error: review?.state === "failed" ? `review: ${review.reason}` : null,
         branch: committed ? branch : null,
         result: res.summary,
         facts: JSON.stringify(facts),
@@ -185,7 +225,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
 export function killTask(store: Store, id: number): string {
   const t = store.task(id);
   if (!t) return `no task ${id}`;
-  if (t.status === "done" || t.status === "failed" || t.status === "killed") return `task ${id} already ${t.status}`;
+  if (t.status === "done" || t.status === "failed" || t.status === "killed" || t.status === "needs-you") return `task ${id} already ${t.status}`;
   store.update(id, { kill_requested: 1 });
   const run = store.run(t.run_id);
   if (t.status === "pending" || !runAlive(run)) {

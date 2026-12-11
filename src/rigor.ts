@@ -20,7 +20,9 @@ const text = (name: string) => readFileSync(join(processDir, `${name}.md`), "utf
 
 const REPORT_HEADINGS = ["Intent", "What changed", "Verified", "Risk", "Not done"] as const;
 
-const reportFormat = (level: Level) =>
+export const rulesBlock = (rules?: string) => (rules ? `\n\n--- Repository rules (these win where they differ from the process above) ---\n${rules}` : "");
+
+export const reportFormat = (level: Level) =>
   `${level === "quick" ? "A report is welcome" : "A report is required"}. Finish your last message with this, and nothing after it:
 Title: <type>(<scope>): <summary>   (type is feat, fix, chore, test, refactor, docs or perf; scope optional)
 ${REPORT_HEADINGS.map((h) => `## ${h}`).join("\n")}
@@ -42,7 +44,7 @@ export function buildPrompt(i: PromptInput): string {
   const parts = [i.brief, `--- Muster process ---\n${text(i.level)}`];
   if (i.heldOut) parts.push(HELD_OUT_NOTE(BAR[i.level]));
   parts.push(reportFormat(i.level));
-  if (i.rules) parts.push(`--- Repository rules (these win where they differ from the process above) ---\n${i.rules}`);
+  if (i.rules) parts.push(rulesBlock(i.rules).trim());
   if (i.feedback)
     parts.push(
       `--- Feedback ---\nThe held-out tests pass at ${Math.round(i.feedback.rate * 100)}%; the bar is ${Math.round(BAR[i.level] * 100)}%. Re-read the brief, find what your work misses, and fix it.`,
@@ -82,4 +84,48 @@ export function passRate(out: string): number | null {
   const n = (k: string) => Number(new RegExp(`^(?:#|ℹ)\\s*${k}\\s+(\\d+)`, "m").exec(out)?.[1] ?? 0);
   const total = n("pass") + n("fail") + n("cancelled");
   return total ? n("pass") / total : null;
+}
+
+const DIFF_CAP = 60_000;
+const clip = (s: string, cap: number) => (s.length > cap ? `${s.slice(0, cap)}\n[muster: ${s.length - cap} more characters cut; read the rest in the space]` : s);
+
+export type Role = "principal" | "senior" | "junior";
+export const ROLES: readonly Role[] = ["principal", "senior", "junior"];
+
+const ROLE_TEXT: Record<Role, string> = {
+  junior: "You are the Junior. You build the work and fix what the others find. You also review their findings: if one is wrong, say so under Not done in your report instead of changing code for it.",
+  senior: "You are the Senior. You review the Junior's work against the brief and suggest the improvements it needs.",
+  principal:
+    "You are the Principal. You review the Junior's work against the brief, and you review the Senior's findings, which are numbered below. For a finding that is wrong or not worth acting on, write `- [reject N] <why>` with its number.",
+};
+
+export const buildReviewPrompt = (brief: string, role: Role, diff: string, report: string, seniorFindings: string[] = [], rules?: string) =>
+  `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT[role]}\n${text("reviewer")}\n\n--- The Junior's report ---\n${report || "(none)"}` +
+  (role === "principal" ? `\n\n--- The Senior's findings ---\n${seniorFindings.map((f, n) => `${n + 1}. ${f}`).join("\n") || "(none)"}` : "") +
+  `\n\n--- The difference to review ---\n${clip(diff, DIFF_CAP)}${rulesBlock(rules)}`;
+
+export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; state: string; exit?: number | null; tail?: string }, rules?: string) =>
+  `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT.principal}\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}${rulesBlock(rules)}`;
+
+export const buildFixPrompt = (brief: string, level: Level, findings: string[], rules?: string) =>
+  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\n${reportFormat(level)}${rulesBlock(rules)}`;
+
+export interface ReviewRead {
+  kind: "pass" | "auto-fix" | "invalid";
+  autoFix: string[];
+  askYou: string[];
+  /** Numbers of the Senior's findings a Principal rejected. */
+  rejects: number[];
+}
+
+/** Fails closed: no verdict line, or "changes" with nothing to act on, is invalid, never a pass. */
+export function parseReview(out: string): ReviewRead {
+  const verdict = /^[\s*]*Verdict[\s*]*:[\s*]*(pass|changes)\b/im.exec(out)?.[1].toLowerCase();
+  const items = (tag: string) => [...out.matchAll(new RegExp(`^\\s*[-*]\\s*\\[${tag}\\]\\s*(.+)$`, "gim"))].map((m) => m[1].trim());
+  const autoFix = items("auto-fix");
+  const askYou = items("ask-you");
+  const rejects = [...out.matchAll(/^\s*[-*]\s*\[reject\s+(\d+)\]/gim)].map((m) => Number(m[1]));
+  if (autoFix.length) return { kind: "auto-fix", autoFix, askYou, rejects };
+  if (!verdict || (verdict === "changes" && !askYou.length && !rejects.length)) return { kind: "invalid", autoFix, askYou, rejects };
+  return { kind: "pass", autoFix, askYou, rejects };
 }

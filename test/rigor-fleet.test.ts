@@ -123,15 +123,18 @@ test("a code agent below the bar is told only the percentage, retries, and passe
   assert.equal(r.fx.git("log", "-1", "--format=%s", r.tasks[0].branch!).trim(), "feat: add it");
 });
 
-test("the careful bar of 90% fails a 50% change after three rounds and records it as failed", async () => {
+test("the careful bar of 90% fails a 50% change after three rounds; the task waits for the person instead of ending done", async () => {
   const agent: Agent = async (c) => {
     if (c.role === "tests") return write(c.cwd, "test/held.test.mjs", held("a.txt", "b.txt")), { summary: "", ...usage };
+    if (c.role === "review") return { summary: "Verdict: pass", ...usage };
     write(c.cwd, "a.txt", "a");
     return { summary: "", ...usage };
   };
-  const r = await runWith({ "muster.json": '{"testCommand":"node --test"}' }, ["careful: make a and b"], agent);
+  const r = await runWith({ "muster.json": '{"testCommand":"node --test","gate":"true"}' }, ["careful: make a and b"], agent);
   assert.deepEqual(r.facts[0].heldOut, { state: "failed", rate: 0.5, bar: 0.9, rounds: 3 });
-  assert.equal(r.tasks[0].status, "done");
+  // Intent: captain's answer on the MUST-13 review - "Done only when the required threshold of tests pass".
+  assert.equal(r.tasks[0].status, "needs-you");
+  assert.match(r.facts[0].review!.reason!, /50%, under the 90% bar/);
 });
 
 test("no testCommand runs no tester agent; a runner without counts is scored by exit code", async () => {
@@ -223,4 +226,16 @@ test("a Title: line wins and prose lines with a capitalised type are ignored", a
   assert.equal(a.fx.git("log", "-1", "--format=%s", a.tasks[0].branch!).trim(), "fix(a): the real one");
   const b = await runWith({}, ["x"], async (c) => (write(c.cwd, "f", "f"), { summary: body, ...usage }));
   assert.equal(b.fx.git("log", "-1", "--format=%s", b.tasks[0].branch!).trim(), "muster: x");
+});
+
+test("a careful change that clears the 90% bar and passes review ends done", async () => {
+  const agent: Agent = async (c) => {
+    if (c.role === "tests") return write(c.cwd, "test/held.test.mjs", held("a.txt")), { summary: "", ...usage };
+    if (c.role === "review") return { summary: "Verdict: pass", ...usage };
+    write(c.cwd, "a.txt", "a");
+    return { summary: REPORT, ...usage };
+  };
+  const r = await runWith({ "muster.json": '{"testCommand":"node --test","gate":"true"}' }, ["careful: make a"], agent);
+  assert.equal(r.facts[0].heldOut.state, "passed");
+  assert.equal(r.tasks[0].status, "done");
 });
