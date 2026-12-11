@@ -1,6 +1,6 @@
 import type { AgentResult } from "./agents.ts";
 import type { GateFact } from "./checks.ts";
-import { buildFixPrompt, buildProofReviewPrompt, buildReviewPrompt, parseReview, type Level } from "./rigor.ts";
+import { buildFixPrompt, buildProofReviewPrompt, buildReviewPrompt, parseReview, type Level, type ReviewRead, type Role } from "./rigor.ts";
 import { startReview, step, type ReviewState } from "./review.ts";
 import type { Space, SpaceProvider } from "./space.ts";
 
@@ -23,13 +23,13 @@ export interface CarefulInput {
   provider: SpaceProvider;
   /** The builder, in its own space. */
   build(prompt: string): Promise<AgentResult>;
-  /** The reviewer, in the fresh space it is given. */
-  review(prompt: string, space: Space): Promise<AgentResult>;
+  /** A reviewing role's agent, in the fresh space it is given. */
+  review(role: Role, prompt: string, space: Space): Promise<AgentResult>;
   commit(message: string): Promise<boolean>;
   gate(): Promise<GateFact>;
 }
 
-/** Reviews the committed work in fresh spaces, sends auto-fix findings back to the builder, then reads one gate run. */
+/** The Junior builds; the Senior and the Principal review in fresh spaces, the Principal also judging the Senior's findings; auto-fix findings go back to the Junior, then one gate run is read by the Principal. Sends auto-fix findings back to the builder, then reads one gate run. */
 export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFact; gate: GateFact }> {
   let s: ReviewState = startReview(await i.space.head());
   let from = i.base;
@@ -39,21 +39,36 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
   let reason: string | undefined;
 
   /** Runs the reviewer on `commit` in a space made from it; a reviewer that changes a file voids its own verdict. */
-  async function ask(prompt: string, commit: string) {
+  async function ask(role: Role, prompt: string, commit: string) {
     const rs = await i.provider.create(i.taskId, commit, `-review${++n}`);
     try {
-      const r = await i.review(prompt, rs);
+      const r = await i.review(role, prompt, rs);
       return (await rs.changes(commit)).length ? null : r.summary;
     } finally {
       await rs.destroy().catch(() => {});
     }
   }
 
+  /** Senior first; the Principal then reads the diff and the Senior's findings and may reject some. Either failing to give a verdict fails the review. */
+  async function panel(commit: string, diff: string): Promise<ReviewRead> {
+    const invalid: ReviewRead = { kind: "invalid", autoFix: [], askYou: [], rejects: [] };
+    const sOut = await ask("senior", buildReviewPrompt(i.brief, "senior", diff, i.report), commit);
+    const sen = sOut === null ? invalid : parseReview(sOut);
+    if (sen.kind === "invalid") return invalid;
+    const items = [...sen.autoFix.map((t) => ({ t, auto: true })), ...sen.askYou.map((t) => ({ t, auto: false }))];
+    const pOut = await ask("principal", buildReviewPrompt(i.brief, "principal", diff, i.report, items.map((x) => x.t)), commit);
+    const pri = pOut === null ? invalid : parseReview(pOut);
+    if (pri.kind === "invalid") return invalid;
+    const kept = items.filter((_, n) => !pri.rejects.includes(n + 1));
+    const autoFix = [...kept.filter((x) => x.auto).map((x) => x.t), ...pri.autoFix];
+    const askYou = [...kept.filter((x) => !x.auto).map((x) => x.t), ...pri.askYou];
+    return { kind: autoFix.length ? "auto-fix" : "pass", autoFix, askYou, rejects: pri.rejects };
+  }
+
   while (s.phase === "reviewing" || s.phase === "fixing") {
     if (s.phase === "reviewing") {
-      const out = await ask(buildReviewPrompt(i.brief, await i.space.diff(from), i.report), s.head);
-      const read = out === null ? { kind: "invalid" as const, autoFix: [], askYou: [] } : parseReview(out);
-      if (read.kind === "invalid") reason = out === null ? "the reviewer changed files" : "the reviewer gave no usable verdict";
+      const read = await panel(s.head, await i.space.diff(from));
+      if (read.kind === "invalid") reason = "a reviewer changed files or gave no usable verdict";
       askYou.push(...read.askYou);
       findings = read.autoFix;
       from = s.head;
@@ -73,7 +88,7 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
     let result: "pass" | "fail" | "no-gate" = "no-gate";
     if (gate.state === "failed") (result = "fail"), (reason = "the gate failed on the final commit");
     else if (gate.state === "passed") {
-      const out = await ask(buildProofReviewPrompt(i.brief, gate), s.head);
+      const out = await ask("principal", buildProofReviewPrompt(i.brief, gate), s.head);
       result = out !== null && parseReview(out).kind === "pass" ? "pass" : "fail";
       if (result === "fail") reason = "the reviewer did not accept the gate run as proof";
     } else reason = "no gate is configured, so there is nothing to run as proof";

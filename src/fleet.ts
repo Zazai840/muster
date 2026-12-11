@@ -2,7 +2,7 @@ import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
-import { BAR, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
 import { readFileSync } from "node:fs";
@@ -94,6 +94,12 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
       const rules = (run.agent === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
       const bar = BAR[t.level];
+      const roleAgent = (r: Role): Agent => {
+        const name = cfg.roles?.[r];
+        const a = name ? (o.agents ?? AGENTS)[name] : agent;
+        if (!a) throw new Error(`unknown agent for the ${r}: ${name}`);
+        return a;
+      };
 
       // Held-out tests: a tester agent writes them from the brief alone, in a space the code agent never sees.
       const heldFiles = new Map<string, Buffer>();
@@ -117,7 +123,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         // Shell runs resolve on abort instead of throwing, so a kill must be noticed here.
         ac.signal.throwIfAborted();
         const prompt = buildPrompt({ brief: t.goal, level: t.level, rules, heldOut: heldFiles.size > 0, feedback });
-        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid });
+        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid }, roleAgent("junior"));
         if (!heldFiles.size) break;
         const r = await runHeldOut(heldFiles, cfg.testCommand!, space.path, ac.signal, onPid);
         ac.signal.throwIfAborted();
@@ -135,13 +141,11 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       let review: ReviewFact | undefined;
       const runTheGate = () => runGate(cfg, space!.path, ac.signal, onPid);
       if (t.level === "careful" && committed) {
-        const reviewer = cfg.reviewer ? (o.agents ?? AGENTS)[cfg.reviewer] : agent;
-        if (!reviewer) throw new Error(`unknown reviewer agent: ${cfg.reviewer}`);
         const sp = space;
         ({ review, gate } = await carefulReview({
           taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, space: sp, provider,
-          build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }),
-          review: (prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, reviewer),
+          build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
+          review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
           commit: (m) => sp.commit(branch, m),
           gate: runTheGate,
         }));

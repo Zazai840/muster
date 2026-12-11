@@ -75,10 +75,11 @@ test("a review that passes with an ask-you finding waits for the person and neve
 
 test("a reviewer's last message is read for its verdict and findings; no verdict is never a pass", () => {
   const out = "Looked at it.\nVerdict: changes\n- [auto-fix] src/a.ts: missing null check\n- [ask-you] keep the old name?";
-  assert.deepEqual(parseReview(out), { kind: "auto-fix", autoFix: ["src/a.ts: missing null check"], askYou: ["keep the old name?"] });
+  assert.deepEqual(parseReview(out), { kind: "auto-fix", autoFix: ["src/a.ts: missing null check"], askYou: ["keep the old name?"], rejects: [] });
   assert.equal(parseReview("**Verdict:** pass").kind, "pass");
   assert.equal(parseReview("Verdict: pass\n- [auto-fix] a: b").kind, "auto-fix");
   assert.equal(parseReview("looks fine to me").kind, "invalid");
   assert.equal(parseReview("Verdict: changes").kind, "invalid");
-  assert.deepEqual(parseReview("Verdict: changes\n- [ask-you] which one?"), { kind: "pass", autoFix: [], askYou: ["which one?"] });
+  assert.deepEqual(parseReview("Verdict: changes\n- [ask-you] which one?"), { kind: "pass", autoFix: [], askYou: ["which one?"], rejects: [] });
+  assert.deepEqual(parseReview("Verdict: changes\n- [reject 2] not asked for").rejects, [2]);
 });
