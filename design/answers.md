@@ -1049,3 +1049,38 @@ where: card muster-spaces-open-states
 builder's calls, not asked: Close space closes the highest-numbered idle space, because claiming walks `name/1..N` and a gap would never be used; a project keeps at least one space; Add project gives 1 to 20 spaces, 3 by default; a failed step shows its line with Retry and Remove project; the sign-in screen shows only when a sign-in was held before and gh now says it is gone (never signed in is first use).
 where: spaces build
 
+
+## A173 · desktop build · 2026-12-11
+asked: Ask bar, no results (the agent has no answer)
+picked: Nothing: the answer area stays closed
+where: card muster-ask-planner-open-design
+
+## A174 · desktop build · 2026-12-11
+asked: Ask bar, first use
+picked: One placeholder: "Ask a question or start a mission"
+where: card muster-ask-planner-open-design
+
+## A175 · desktop build · 2026-12-11
+asked: Ask bar, partial (a request needs two projects and Muster is sure of only one)
+picked: Nothing starts; you pick the project for the unsure part; then both start (refines: A135)
+where: card muster-ask-planner-open-design
+
+## A176 · desktop build · 2026-12-11
+asked: Planner, first use
+picked: Soft glass shapes and "No missions yet. Start one?"
+where: card muster-ask-planner-open-design
+
+## A177 · desktop build · 2026-12-11
+asked: Planner, partial (some jobs wait for a free space)
+picked: The bar's unfilled part is the queue; no fourth count
+where: card muster-ask-planner-open-design
+
+## A178 · desktop build · 2026-12-11
+asked: Planner, done (every job of a mission has finished)
+picked: Leaves the list; its results are in the Inbox and Team
+where: card muster-ask-planner-open-design
+
+## A179 · desktop build · 2026-12-11
+asked: Where one job is stopped (refines: A132)
+picked: In the Planner: a mission's jobs open under its bar, each with Stop
+where: card muster-ask-planner-open-design

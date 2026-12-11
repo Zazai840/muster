@@ -2,12 +2,16 @@ import { spawn } from "node:child_process";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { killGroup } from "./proc.ts";
 
+/** `route`, `ask` and `plan` are single model calls that read and answer; they never change files. */
+export type Role = "code" | "tests" | "review" | "route" | "merge" | "ask" | "plan";
+const reads = (r?: Role) => r === "review" || r === "route" || r === "ask" || r === "plan";
+
 export interface AgentCtx {
   /** The full prompt: the brief plus Muster's process text. */
   goal: string;
   /** The brief alone; the fake agent builds its files from it. */
   brief?: string;
-  role?: "code" | "tests" | "review" | "route" | "merge";
+  role?: Role;
   /** The session a send-back wants continued; an agent that cannot resume starts fresh and the prompt still holds the note. */
   resume?: string;
   cwd: string;
@@ -67,6 +71,9 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
       writeFileSync(`${cwd}/${f}`, readFileSync(`${cwd}/${f}`, "utf8").split("\n").filter((l) => !/^(<{7}|={7}|>{7})/.test(l)).join("\n"));
     return { summary: "Kept both sides.", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   }
+  if (role === "ask") return { summary: goal.includes("NOANSWER") ? "" : `Answer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+  // Splits the brief at semicolons, so a test names its jobs.
+  if (role === "plan") return { summary: JSON.stringify({ jobs: goal.split(";").map((g) => g.trim()).filter(Boolean).map((g) => ({ goal: g })) }), costUsd: 0.003, inputTokens: 60, outputTokens: 20 };
   if (role === "review") return { summary: "Verdict: pass", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   if (role === "tests") {
     mkdirSync(`${cwd}/test`, { recursive: true });
@@ -110,7 +117,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       return child;
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
-    const readOnly = role === "route" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
+    const readOnly = role === "route" || role === "ask" || role === "plan" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
     const run = async (resumeId?: string): Promise<AgentResult> => {
       const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess, ...(resumeId && { resume: resumeId }) };
       for await (const m of query({ prompt: goal, options })) {
@@ -206,7 +213,7 @@ async function cliAgent(
 
 /** Codex CLI: `codex exec --json`. Tokens come from turn.completed events; no price is reported. */
 export const codexAgent: Agent = (ctx) =>
-  cliAgent(process.env.MUSTER_CODEX_BIN ?? "codex", ["exec", "--json", ...(ctx.role === "review" || ctx.role === "route" ? ["--sandbox", "read-only"] : ["--full-auto"]), "-C", ctx.cwd, "--", ctx.goal], ctx, (out) => {
+  cliAgent(process.env.MUSTER_CODEX_BIN ?? "codex", ["exec", "--json", ...(reads(ctx.role) ? ["--sandbox", "read-only"] : ["--full-auto"]), "-C", ctx.cwd, "--", ctx.goal], ctx, (out) => {
     let input = 0, output = 0, summary = "", seen = false;
     for (const e of jsonObjects(out)) {
       const u = e.usage ?? e.msg?.usage;
@@ -221,7 +228,7 @@ export const codexAgent: Agent = (ctx) =>
 export const geminiAgent: Agent = (ctx) =>
   cliAgent(
     process.env.MUSTER_GEMINI_BIN ?? "gemini",
-    ["-p", ctx.goal, "--output-format", "json", "--approval-mode", ctx.role === "review" || ctx.role === "route" ? "default" : ctx.isolated ? "yolo" : "auto_edit"],
+    ["-p", ctx.goal, "--output-format", "json", "--approval-mode", reads(ctx.role) ? "default" : ctx.isolated ? "yolo" : "auto_edit"],
     ctx,
     (out) => {
       const doc = jsonObjects(out)[0];

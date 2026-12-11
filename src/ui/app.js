@@ -1,10 +1,10 @@
-// The window: three screens over the muster serve API. State arrives by server-sent events.
+// The window: four screens and the ask bar over the muster serve API. State arrives by server-sent events.
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const main = $("#main");
 
-const S = { data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
+const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 
@@ -187,6 +187,81 @@ function renderTeam() {
     <div class="table-wrap panel" tabindex="0" role="region" aria-label="Agents"><table><thead><tr><th scope="col">State</th><th scope="col">Job</th><th scope="col">Agent</th><th scope="col">Project and space</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Time</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 setInterval(() => document.querySelectorAll("[data-start]").forEach((e) => (e.textContent = dur(Date.now() - Number(e.dataset.start)))), 1000);
+
+// ---- planner ----
+const bar = (c) => {
+  const pct = (n) => `${(n / c.total) * 100}%`;
+  return `<div class="bar" role="img" aria-label="${c.done} of ${c.total} done, ${c.running} running, ${c.waits} waiting on you"><i class="b-done" style="width:${pct(c.done)}"></i><i class="b-run" style="width:${pct(c.running)}"></i><i class="b-wait" style="width:${pct(c.waits)}"></i></div>
+    <p class="counts">${c.done} done · ${c.running} running · ${c.waits} waiting on you</p>`;
+};
+
+function renderPlanner() {
+  const { missions } = S.data;
+  if (!missions.length) {
+    main.innerHTML = `<div class="head"><h1>Planner</h1></div>${banner()}<div class="empty"><p>No missions yet. Start one?</p></div>`;
+    return;
+  }
+  const dis = S.offline ? " disabled" : "";
+  const jobs = (m) => `<ul class="jobs">${m.jobs.map((j) => `<li><span class="j-title">${esc(j.title)}</span><span class="j-state">${esc(j.project)} · ${esc(j.state)}</span>${j.state === "Queued" || j.state === "Running" ? `<button class="glass" data-stop="${j.id}" aria-label="Stop ${esc(j.title)}"${dis}>Stop</button>` : ""}</li>`).join("")}</ul>`;
+  const card = (m) => m.state === "proposed"
+    ? `<section class="panel mission" aria-label="${esc(m.goal)}"><h2>${esc(m.goal)}</h2><p>The split is ${m.jobs.length} jobs, more than 10. Approve it to start them.</p>${jobs(m)}
+        <div class="actions"><button class="glass main" data-approve-m="${m.id}"${dis}>Approve split</button><button class="glass" data-drop-m="${m.id}"${dis}>Drop</button></div></section>`
+    : `<section class="panel mission" aria-label="${esc(m.goal)}"><h2>${esc(m.goal)}</h2>${bar(m.counts)}
+        <details data-m="${m.id}"${S.open.has(m.id) ? " open" : ""}><summary>Jobs · ${m.jobs.length}</summary>${jobs(m)}</details></section>`;
+  main.innerHTML = `<div class="head"><h1>Planner</h1></div>${banner()}<div class="missions">${missions.map(card).join("")}</div>`;
+}
+main.addEventListener("toggle", (e) => {
+  const id = Number(e.target.dataset?.m);
+  if (id) e.target.open ? S.open.add(id) : S.open.delete(id);
+}, true);
+
+// ---- ask bar ----
+const askIn = $("#ask-text");
+const askOut = $("#ask-out");
+function renderAsk() {
+  const a = S.ask;
+  if (a.busy) askOut.innerHTML = `<div class="panel answer" role="status" aria-label="Loading"><div class="skel-row"></div></div>`;
+  else if (a.error) askOut.innerHTML = `<p class="err" role="alert">${esc(a.error)}</p>`;
+  else if (a.pick) {
+    const chips = a.pick.projects.map((p) => `<button type="button" class="glass chip" data-pick="${esc(p)}" aria-pressed="${a.chosen.has(p)}">${esc(p)}</button>`).join("");
+    askOut.innerHTML = `<div class="panel pick" role="group" aria-label="Pick a project"><p>Which project is this for?</p><p class="why">${esc(a.pick.why.replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, "."))}</p>
+      ${chips ? `<div class="actions">${chips}<button type="button" class="glass" data-pick-go${a.chosen.size ? "" : " disabled"}>Start</button></div>` : ""}</div>`;
+  } else if (a.answer) askOut.innerHTML = `<div class="panel answer" role="status">${esc(a.answer)}</div>`;
+  else askOut.innerHTML = "";
+}
+async function ask(projects) {
+  const text = askIn.value.trim();
+  if (!text || S.offline) return;
+  S.ask = { busy: true, chosen: new Set() };
+  renderAsk();
+  const r = await post("/api/ask", { text, projects });
+  S.ask = { chosen: new Set(projects ?? []) };
+  if (!r) S.ask.error = "Couldn't reach Muster. Try again?";
+  else if (r.error) S.ask.error = `${r.error} Try again?`;
+  else if (r.kind === "answer") S.ask.answer = r.text;
+  else if (r.kind === "pick") S.ask.pick = r;
+  else {
+    askIn.value = "";
+    S.ask = { chosen: new Set() };
+    location.hash = "#planner";
+  }
+  renderAsk();
+}
+$("#ask").addEventListener("submit", (e) => { e.preventDefault(); ask(); });
+askIn.addEventListener("input", () => { if (S.ask.answer || S.ask.pick || S.ask.error) { S.ask = { chosen: new Set() }; renderAsk(); } });
+askIn.addEventListener("keydown", (e) => { if (e.key === "Escape") { S.ask = { chosen: new Set() }; renderAsk(); askIn.blur(); } });
+askOut.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-pick],[data-pick-go]");
+  if (!t) return;
+  if (t.dataset.pickGo !== undefined) return ask([...S.ask.chosen]);
+  const c = S.ask.chosen;
+  c.has(t.dataset.pick) ? c.delete(t.dataset.pick) : c.add(t.dataset.pick);
+  renderAsk();
+  askOut.querySelector(`[data-pick="${CSS.escape(t.dataset.pick)}"]`)?.focus();
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); askIn.focus(); askIn.select(); }
+});
 
 // ---- settings ----
 async function save(patch) {
@@ -388,7 +463,7 @@ function render() {
   const n = S.data.inbox.flagged.length;
   $("#n-inbox").textContent = n ? String(n) : "";
   $("#merged").textContent = String(S.data.inbox.mergedToday);
-  ({ inbox: renderInbox, team: renderTeam, spaces: renderSpaces, settings: renderSettings }[sc] ?? renderInbox)();
+  ({ inbox: renderInbox, team: renderTeam, planner: renderPlanner, spaces: renderSpaces, settings: renderSettings }[sc] ?? renderInbox)();
   if (keep) {
     const el = document.getElementById(keep) ?? $(`[data-key="${keep}"]`) ?? $(`[data-filter="${keep}"]`) ?? $(`[data-proj="${keep}"]`);
     el?.focus();
@@ -397,7 +472,7 @@ function render() {
 }
 
 main.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj]");
+  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj],[data-stop],[data-approve-m],[data-drop-m]");
   if (!t) return;
   if (t.dataset.proj) { S.proj = t.dataset.proj; S.closing = null; render(); $(`[data-proj="${S.proj}"]`)?.focus(); }
   else if (t.dataset.act === "signin") signIn();
@@ -413,6 +488,9 @@ main.addEventListener("click", (e) => {
   else if (t.dataset.act) decide(t.dataset.act === "drop-yes" ? "drop" : t.dataset.act === "send-yes" ? "send" : t.dataset.act);
   else if (t.dataset.filter) { S.filter = S.filter === t.dataset.filter ? null : t.dataset.filter; render(); }
   else if (t.dataset.addSub !== undefined) save({ subscriptions: [...S.data.settings.subscriptions, $("#add-sub").value] });
+  else if (t.dataset.stop) post("/api/stop", { id: Number(t.dataset.stop) });
+  else if (t.dataset.approveM) post("/api/mission/approve", { id: Number(t.dataset.approveM) });
+  else if (t.dataset.dropM) post("/api/mission/drop", { id: Number(t.dataset.dropM) });
   else if (t.dataset.remove) save({ subscriptions: S.data.settings.subscriptions.filter((s) => s !== t.dataset.remove) });
 });
 main.addEventListener("input", (e) => {
