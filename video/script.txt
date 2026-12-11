@@ -1,0 +1,16 @@
+MUSTER INTRO - READ THIS ALOUD, ABOUT 58 SECONDS
+Pace: calm, slightly slower than chat. [pause] means a half-second breath. Smile on the last line.
+
+Imagine you're the lead engineer for a product.
+[pause]
+You don't have time to write code, so you speak to principals, and they coordinate their teams.
+[pause]
+Well, Muster's similar. You give mission commands, and Muster spawns an engineering team of agents, or multiple teams, to get the work done for you.
+You see proposals, progress and timelines on projects, and approve work that aligns with your goals.
+[pause]
+Each job runs one agent in its own space. Careful work is reviewed by a Principal and a Senior agent before it reaches you.
+Your inbox shows only the few results that need you, each with proof the tests really ran.
+And nothing merges by itself. You approve, it merges.
+It runs on the Claude, Codex and Gemini subscriptions you already have.
+[pause]
+That's Muster. Give the mission, approve the work.

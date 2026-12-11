@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Shot 3 · ask bar, Planner splits the mission</title>
+<link rel="stylesheet" href="shared.css">
+<style>@keyframes torun{from{background:var(--muted)}to{background:var(--primary)}}.draw{stroke-dasharray:1;animation:draw 600ms ease-out both}@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}</style>
+<body data-duration="11" data-shell="1" data-active="Planner" data-merged="3">
+<template id="slot">
+<div class="panel spring-in" style="position:absolute;left:232px;top:150px;width:280px;padding:var(--lg);animation-delay:4.0s">
+ <div class="label">Mission</div><h2 style="margin:var(--sm) 0 var(--md)">Ship the new checkout flow</h2>
+ <div class="muted">Split into 8 jobs, 2 teams</div>
+ <div class="bar" style="margin:var(--lg) 0 var(--sm)"><i style="width:0;background:var(--success)"></i><i class="fade-in" style="width:6%;background:var(--primary);animation-delay:9.4s"></i></div>
+ <div class="counts fade-in" style="animation-delay:9.4s">0 done · 8 running · 0 waiting on you</div>
+</div>
+<svg style="position:absolute;inset:0" width="1280" height="720" viewBox="0 0 1280 720" fill="none" stroke="rgba(255,255,255,.55)" stroke-width="2" stroke-linecap="round">
+ <path pathLength="1" class="draw" style="animation-delay:4.6s" d="M512 292 C580 292 580 180 640 180"/><path pathLength="1" class="draw" style="animation-delay:4.7s" d="M512 292 C580 292 580 400 640 400"/></svg>
+<div class="panel spring-in" style="position:absolute;left:640px;top:76px;width:480px;padding:var(--md);animation-delay:5.0s"><div style="display:flex;justify-content:space-between;padding:0 var(--md) var(--sm)"><h3>Team A</h3><span class="muted">4 agents</span></div><div class="row fade-in" style="animation-delay:5.40s"><i class="dot" style="animation:torun 300ms ease both 9.00s"></i><span>Saved-card step</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 1</span></div><div class="row fade-in" style="animation-delay:5.70s"><i class="dot" style="animation:torun 300ms ease both 9.10s"></i><span>Address form checks</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 2</span></div><div class="row fade-in" style="animation-delay:6.00s"><i class="dot" style="animation:torun 300ms ease both 9.20s"></i><span>Payment API client</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 3</span></div><div class="row fade-in" style="animation-delay:6.30s"><i class="dot" style="animation:torun 300ms ease both 9.30s"></i><span>Receipt email</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 4</span></div></div><div class="panel spring-in" style="position:absolute;left:640px;top:296px;width:480px;padding:var(--md);animation-delay:6.5s"><div style="display:flex;justify-content:space-between;padding:0 var(--md) var(--sm)"><h3>Team B</h3><span class="muted">4 agents</span></div><div class="row fade-in" style="animation-delay:6.90s"><i class="dot" style="animation:torun 300ms ease both 9.40s"></i><span>Order summary layout</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 5</span></div><div class="row fade-in" style="animation-delay:7.20s"><i class="dot" style="animation:torun 300ms ease both 9.50s"></i><span>Promo code rules</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 6</span></div><div class="row fade-in" style="animation-delay:7.50s"><i class="dot" style="animation:torun 300ms ease both 9.60s"></i><span>Tax rounding</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 7</span></div><div class="row fade-in" style="animation-delay:7.80s"><i class="dot" style="animation:torun 300ms ease both 9.70s"></i><span>Checkout tests</span><span class="muted mono" style="margin-left:auto;font-size:11px">Space 8</span></div></div>
+<div class="tag">In design</div>
+</template>
+<script src="shared.js"></script>
+<script>
+typer("#ask","Ship the new checkout flow",0.6,3.3);
+document.querySelector(".askbar").style.animation="press 160ms ease 3.7s both";
+const hint=document.querySelector(".ask-hint");
+window.onSeek=t=>{hint.style.display=(t>0.6&&t<4)?"none":"";if(t>=4)document.getElementById("ask").textContent="";};
+</script>
