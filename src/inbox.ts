@@ -133,7 +133,7 @@ export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?
     }
     const conflicted = (await git(repo!, "diff", "--name-only", "--diff-filter=U").catch(() => ({ stdout: "" }))).stdout.trim() !== "";
     await git(repo!, "merge", "--abort").catch(() => {});
-    if (!conflicted || !fixer) return { ok: false, error: `Couldn't merge task ${id}: a conflict. Nothing changed.` };
+    if (!conflicted || !fixer) return { ok: false, error: `Couldn't merge task ${id}. Nothing changed.` };
     s = step(s, { t: "conflict" });
     store.setMerging(id, "fixing");
     store.event(id, "conflict");

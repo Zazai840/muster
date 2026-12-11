@@ -46,7 +46,7 @@ test("a conflict is fixed by the same agent, the senior review agrees, and the m
   const { fx, store, fixer, calls } = await setup();
   conflictOnMain(fx);
   const before = fx.git("rev-parse", "HEAD");
-  assert.deepEqual(await approve(store, fx.dir, 1), { ok: false, error: "Couldn't merge task 1: a conflict. Nothing changed." }, "no fixer keeps the old refusal");
+  assert.deepEqual(await approve(store, fx.dir, 1), { ok: false, error: "Couldn't merge task 1. Nothing changed." }, "no fixer keeps the old refusal");
   assert.equal(fx.git("rev-parse", "HEAD"), before);
 
   assert.deepEqual(await approve(store, fx.dir, 1, fixer), { ok: true });
