@@ -1,5 +1,5 @@
 import { Store, type Run, type Task } from "./db.ts";
-import { AGENTS, AgentError, type Agent } from "./agents.ts";
+import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { deleteBranch, type SandboxProvider } from "./sandbox.ts";
 
@@ -51,10 +51,11 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     const branch = branchFor(t);
     store.event(t.id, "started", { attempt: t.attempt });
     let sandbox;
+    let res: AgentResult | undefined;
     try {
       await deleteBranch(repo, branch);
       sandbox = await provider.create(t.id, run.base);
-      const res = await agent({
+      res = await agent({
         goal: t.goal,
         cwd: sandbox.path,
         signal: ac.signal,
@@ -75,7 +76,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       });
       store.event(t.id, committed ? "done" : "done-no-changes");
     } catch (e) {
-      const usage = e instanceof AgentError ? e.usage : {};
+      const usage = e instanceof AgentError ? e.usage : res ?? {};
       const killed = ac.signal.aborted || store.task(t.id)?.kill_requested;
       store.update(t.id, {
         status: killed ? "killed" : "failed",

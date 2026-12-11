@@ -126,3 +126,31 @@ test("run rejects a non-numeric or zero --concurrency and creates no run", async
   }
   assert.equal(open(fx.dir).latestRunId(), null);
 });
+
+// Intent: review F2 (sibling) - cost the agent reported survives a failure after the agent returned.
+test("a task whose commit fails keeps the cost its agent had already reported", async () => {
+  const fx = fixtureRepo(["one"]);
+  const store = open(fx.dir);
+  const id = store.createRun("fake", 1, await currentCommit(fx.dir), ["one"]);
+  const local = new LocalProvider(fx.dir);
+  const provider = {
+    create: async (taskId: number, base: string) => ({ ...(await local.create(taskId, base)), commit: async () => { throw new Error("hook rejected"); } }),
+  };
+  const agent = async () => ({ summary: "s", costUsd: 0.5, inputTokens: 4, outputTokens: 1 });
+  await runFleet({ store, runId: id, provider, repo: fx.dir, agent });
+  const t = store.tasks(id)[0];
+  assert.deepEqual([t.status, t.error, t.cost_usd], ["failed", "hook rejected", 0.5]);
+  store.close();
+});
+
+// Intent: review F1 - without `ps` a saved pid cannot be verified, so it must fail closed, never read as a dead process.
+test("procStart throws when ps is missing instead of reporting the process dead", () => {
+  const saved = process.env.PATH;
+  process.env.PATH = "";
+  try {
+    assert.throws(() => procStart(process.pid), /ps. is required/);
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.notEqual(procStart(process.pid), null);
+});
