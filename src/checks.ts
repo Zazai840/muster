@@ -1,0 +1,105 @@
+import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { killGroup } from "./proc.ts";
+import { passRate, type Report } from "./rigor.ts";
+import { fileAtCommit } from "./space.ts";
+
+const sh = promisify(execFile);
+
+/** What a repo commits in muster.json. Read at the run's base commit, never from an agent's space. */
+export interface Config {
+  /** Command that must pass after the agent; else `npm test` when package.json has a test script. */
+  gate?: string;
+  /** Runs held-out test files given as arguments, e.g. `node --test`. Without it no tester agent runs. */
+  testCommand?: string;
+}
+
+export async function loadConfig(repo: string, base: string): Promise<Config & { gateFrom?: string }> {
+  const cfg: Config = JSON.parse((await fileAtCommit(repo, base, "muster.json")) ?? "{}");
+  if (cfg.gate) return { ...cfg, gateFrom: "muster.json" };
+  const pkg = JSON.parse((await fileAtCommit(repo, base, "package.json")) ?? "{}");
+  return pkg.scripts?.test ? { ...cfg, gate: "npm test", gateFrom: "package.json" } : cfg;
+}
+
+export interface ShellResult {
+  /** null when the command was stopped by the timeout or an abort. */
+  code: number | null;
+  out: string;
+}
+
+export function runShell(cmd: string, cwd: string, signal: AbortSignal, onPid: (pid: number) => void, timeoutMs = 600_000): Promise<ShellResult> {
+  return new Promise((resolve) => {
+    const child = spawn("sh", ["-c", cmd], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid) onPid(child.pid);
+    let out = "";
+    const keep = (d: Buffer) => (out = (out + d).slice(-20_000));
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    const stop = () => child.pid && killGroup(child.pid);
+    const timer = setTimeout(stop, timeoutMs);
+    signal.addEventListener("abort", stop, { once: true });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      resolve({ code, out });
+    });
+  });
+}
+
+export interface GateFact {
+  state: "passed" | "failed" | "no gate";
+  cmd?: string;
+  exit?: number | null;
+  tail?: string;
+}
+
+export async function runGate(cfg: Config, cwd: string, signal: AbortSignal, onPid: (pid: number) => void): Promise<GateFact> {
+  if (!cfg.gate) return { state: "no gate" };
+  const r = await runShell(cfg.gate, cwd, signal, onPid);
+  return { state: r.code === 0 ? "passed" : "failed", cmd: cfg.gate, exit: r.code, tail: r.out.trim().split("\n").slice(-15).join("\n") };
+}
+
+export interface HeldOutFact {
+  state: "passed" | "failed" | "not run";
+  /** Share of held-out tests passing in the last round; absent when not run. */
+  rate?: number;
+  bar?: number;
+  rounds?: number;
+  reason?: string;
+}
+
+/** Copies held-out files in, runs the test command on them, then puts the space back as it was. */
+export async function runHeldOut(
+  files: Map<string, Buffer>,
+  testCommand: string,
+  cwd: string,
+  signal: AbortSignal,
+  onPid: (pid: number) => void,
+): Promise<{ rate: number; how: "counts" | "exit code" }> {
+  const before = new Map<string, Buffer | null>();
+  for (const [p, data] of files) {
+    const f = join(cwd, p);
+    before.set(p, existsSync(f) ? readFileSync(f) : null);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, data);
+  }
+  try {
+    const args = [...files.keys()].map((p) => `'${p.replaceAll("'", `'\\''`)}'`).join(" ");
+    const r = await runShell(`${testCommand} ${args}`, cwd, signal, onPid);
+    const rate = passRate(r.out);
+    return rate === null ? { rate: r.code === 0 ? 1 : 0, how: "exit code" } : { rate, how: "counts" };
+  } finally {
+    for (const [p, old] of before) old ? writeFileSync(join(cwd, p), old) : rmSync(join(cwd, p), { force: true });
+  }
+}
+
+/** Everything Muster itself measured about a task; agents give reports, never verdicts. */
+export interface Facts {
+  gate: GateFact;
+  tests: { added: string[]; edited: string[]; deleted: string[] };
+  heldOut: HeldOutFact;
+  report: Report;
+}

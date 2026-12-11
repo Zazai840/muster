@@ -1,0 +1,4 @@
+{
+  "gate": "npm ci --silent && npm test && npm run typecheck",
+  "testCommand": "node --test"
+}

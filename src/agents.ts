@@ -3,7 +3,11 @@ import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { killGroup } from "./proc.ts";
 
 export interface AgentCtx {
+  /** The full prompt: the brief plus Muster's process text. */
   goal: string;
+  /** The brief alone; the fake agent builds its files from it. */
+  brief?: string;
+  role?: "code" | "tests";
   cwd: string;
   signal: AbortSignal;
   /** True when the space keeps the agent away from the engineer's machine. */
@@ -37,12 +41,23 @@ const sleep = (ms: number, signal: AbortSignal) =>
   });
 
 /** Test agent: writes a file, waits MUSTER_FAKE_MS, reports a fixed cost. A goal containing FAIL fails. */
-export const fakeAgent: Agent = async ({ goal, cwd, signal }) => {
-  const { writeFileSync } = await import("node:fs");
+export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role }) => {
+  const { writeFileSync, mkdirSync } = await import("node:fs");
+  const goal = brief ?? prompt;
   await sleep(Number(process.env.MUSTER_FAKE_MS ?? 50), signal);
   if (goal.includes("FAIL")) throw new Error("fake agent asked to fail");
-  writeFileSync(`${cwd}/${goal.replace(/\W+/g, "-").slice(0, 40)}.txt`, goal + "\n");
-  return { summary: `wrote a file for: ${goal}`, costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
+  const file = `${goal.replace(/\W+/g, "-").slice(0, 40)}.txt`;
+  if (role === "tests") {
+    mkdirSync(`${cwd}/test`, { recursive: true });
+    writeFileSync(
+      `${cwd}/test/held.test.mjs`,
+      `import { test } from "node:test";\nimport { existsSync } from "node:fs";\ntest("brief file exists", () => { if (!existsSync(${JSON.stringify(file)})) throw new Error("missing"); });\n`,
+    );
+    return { summary: "wrote tests", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
+  }
+  writeFileSync(`${cwd}/${file}`, goal + "\n");
+  const summary = `Title: feat: add ${file}\n## Intent\n${goal}\n## What changed\nOne file.\n## Verified\nNothing run.\n## Risk\nlow, a fake.\n## Not done\nNothing.`;
+  return { summary, costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
 };
 
 interface ClaudeResult {
