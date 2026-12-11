@@ -26,6 +26,7 @@ async function careful(files: Record<string, string>, reviews: string[], opts: {
   let reviewN = 0;
   const builder: Agent = async (c) => {
     calls.push({ role: c.role, goal: c.goal, cwd: c.cwd, sawBuilderFile: existsSync(join(c.cwd, "a.txt")) });
+    if (c.role === "tests") return put(c.cwd, "test/held.test.mjs", 'import { test } from "node:test";\nimport { existsSync } from "node:fs";\ntest("a exists", () => { if (!existsSync("a.txt")) throw new Error("missing"); });\n'), { summary: "", ...usage };
     if (c.role === "review") return { summary: reviews[reviewN++] ?? "Verdict: pass", ...usage };
     const said = opts.build ? opts.build(c, builds) : put(c.cwd, builds === 0 ? "a.txt" : "b.txt", "x");
     builds++;
@@ -36,7 +37,7 @@ async function careful(files: Record<string, string>, reviews: string[], opts: {
   const task = store.tasks(id)[0];
   return { fx, task, calls, facts: JSON.parse(task.facts!) as Facts };
 }
-const GATE = '{"gate":"true"}';
+const GATE = '{"gate":"true","testCommand":"node --test"}';
 
 test("a clean review and a passing gate read by the reviewer pass the task; the reviewer works in a fresh space on the committed work", async () => {
   const r = await careful({ "muster.json": GATE }, []);
@@ -143,7 +144,7 @@ test("a question raised while reading the proof is kept and the task waits for t
 
 test("every role's prompt carries the repository rules for its own agent, and the fix prompt asks for no report", async () => {
   const r = await careful({ "muster.json": GATE, "AGENTS.md": "RULE: tabs only" }, ["Verdict: changes\n- [auto-fix] a.txt: fix it"]);
-  const prompts = r.calls.map((c) => [c.role, c.goal] as const);
+  const prompts = r.calls.filter((c) => c.role !== "tests").map((c) => [c.role, c.goal] as const);
   assert.equal(prompts.length, 7);
   assert.ok(prompts.every(([, g]) => /RULE: tabs only/.test(g)), "builder, Senior, Principal, fix and proof prompts");
   assert.doesNotMatch(r.calls.filter((c) => c.role === "code")[1].goal, /same report/);
@@ -186,4 +187,12 @@ test("the first build gets the rules chosen for the Junior's own agent, not the 
   await careful({ "muster.json": cfg, "CLAUDE.md": "RULE: claude file" }, [], { reviewAgent: codex });
   assert.doesNotMatch(seen[0], /RULE:/, "codex reads AGENTS.md itself, so the prompt must not repeat it");
   assert.match(seen[1], /RULE: claude file/, "codex does not read CLAUDE.md");
+});
+
+// Intent: captain's answer on the MUST-13 review - always wait for the person when no held-out tests ran.
+test("a Careful task whose review passed but ran no held-out tests waits for the person, never done", async () => {
+  const r = await careful({ "muster.json": '{"gate":"true"}' }, []);
+  assert.equal(r.task.status, "needs-you");
+  assert.equal(r.facts.review!.state, "needs-you");
+  assert.match(r.facts.review!.reason!, /no held-out tests ran \(no testCommand in muster\.json\)/);
 });

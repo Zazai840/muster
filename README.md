@@ -38,7 +38,7 @@ A Careful task's committed work is reviewed before it can pass; nothing merges.
 3. Once the code passes, Muster runs the gate once on the final commit and the Principal reads that run. A failed gate, a proof the Principal rejects, a question raised in the proof read, or no gate at all leaves the task waiting for you (`needs-you`) with the reason.
 4. `[ask-you]` findings stop the task as `needs-you`, with the questions shown under it in `muster status`.
 
-Only `done` means passed: a Careful task is `done` only when a passing review covers its final commit, the gate run passed and, when held-out tests ran, they met the 90% bar (below it the task is `needs-you`). The rule lives in `src/review.ts`, a small state machine whose every legal event order up to the end of each path is checked in `test/review.test.ts`.
+Only `done` means passed: a Careful task is `done` only when a passing review covers its final commit, the gate run passed and, the held-out tests ran and met the 90% bar (below it, or with none run, the task is `needs-you`). The review part of that rule lives in `src/review.ts`, a small state machine whose every legal event order up to the end of each path is checked in `test/review.test.ts`; the held-out part is in `src/fleet.ts`, covered by fake-agent tests.
 
 Not yet built: a person's answer to an `ask-you` finding (it only waits).
 
