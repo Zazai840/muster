@@ -102,7 +102,6 @@ export interface TeamRow {
 
 const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime();
 
-/** Everything the window draws, from the store alone. */
 export interface MissionView {
   id: number;
   goal: string;
@@ -112,6 +111,7 @@ export interface MissionView {
   counts: Counts | null;
 }
 
+/** Everything the window draws, from the store alone. */
 export function snapshot(store: Store, settings: Settings, github: GithubView = NO_GITHUB, setups = new Setups()) {
   const runIds = store.runIds();
   const boxes = runIds.map((r) => inbox(store, r));
@@ -153,7 +153,7 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     team,
     missions,
     spendToday,
-    projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, runId) as Slot[], setup: setups.get(p.name) as SetupView | null })),
+    projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, store.latestRunId()) as Slot[], setup: setups.get(p.name) as SetupView | null })),
     github,
     settings,
   };
@@ -404,6 +404,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         await closeSpace(o.store, setups, String(body.name), o.store.latestRunId());
         refresh();
         return send(res, 200, { ok: true });
+      }
       if (url.pathname === "/api/ask") {
         const agent = (o.agents ?? AGENTS)[agentName];
         if (!agent) throw new Error(`unknown agent: ${agentName}`);
