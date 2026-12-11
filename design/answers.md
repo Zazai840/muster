@@ -1028,5 +1028,5 @@ where: card send-back-note-layout
 
 ## A168 · desktop build · 2026-12-11
 asked: Team words for a merge-conflict fix and a sent-back result
-picked: "Fixing conflict", "Reviewing fix" and "Sent back", in the style of the plan mock's "Fixing conflict" (builder's call, not a captain pick)
-where: card send-back-note-layout
+picked: Written in: "don't need to mention conflicts to user. completed work is presented in the form of prs". So no word mentions a conflict: Team shows Merging while a fix and its review run, a returned result's flag reads "merging needed a fix and ...", and a sent-back result reads Sent back (builder's reading of the answer)
+where: card team-state-words

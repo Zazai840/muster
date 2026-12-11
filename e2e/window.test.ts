@@ -339,7 +339,7 @@ test("a forced conflict is fixed and merged under the one approval, with the fix
   await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].length <= 2);
   assert.equal(await page.locator('[role="option"]').allInnerTexts().then((r) => r.filter((x) => /feature 1/.test(x)).length), 0, "the fix shows no Inbox row");
   await page.evaluate(() => (location.hash = "#team"));
-  await page.getByText("Fixing conflict").waitFor();
+  await page.getByText("Merging", { exact: true }).waitFor();
   await shot(page, "conflict-fixing-team-1280-dark");
   await page.waitForFunction(() => [...document.querySelectorAll("tbody td:first-child")].some((c) => c.textContent === "Merged"));
   assert.equal(readFileSync(join(fx.dir, "f1.txt"), "utf8"), "main\n1\n");
@@ -360,7 +360,7 @@ test("a conflict fix the senior review rejects returns the result to the Inbox f
   assert.match(await page.locator(".detail h2").innerText(), /feature 1/);
   await page.getByRole("button", { name: /^Approve and merge/ }).click();
   await page.getByRole("option", { name: /Flagged/ }).click();
-  assert.equal(await page.locator(".detail .flag-line").first().innerText(), "Flagged: the merge conflicted and the senior review did not agree with the fix: the second line replaced main's text.");
+  assert.equal(await page.locator(".detail .flag-line").first().innerText(), "Flagged: merging needed a fix and the senior review did not agree with the fix: the second line replaced main's text.");
   assert.equal(fx.git("rev-parse", "HEAD"), head);
   await shot(page, "conflict-flagged-1280-dark");
   await done();

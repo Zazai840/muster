@@ -101,7 +101,7 @@ export function snapshot(store: Store, settings: Settings) {
   const ready = new Set(box.ready.map((i) => i.id));
   const stateOf = (t: Task) =>
     t.verdict === "merged" ? "Merged" : t.verdict === "dropped" ? "Dropped" : t.verdict === "sent-back" ? "Sent back"
-    : activeMerge(t) === "fixing" ? "Fixing conflict" : activeMerge(t) === "reviewing" ? "Reviewing fix"
+    : activeMerge(t) ? "Merging"
     : flagged.has(t.id) || t.status === "needs-you" ? "Waits on you"
     : ready.has(t.id) ? "Ready"
     : ({ pending: "Queued", running: "Running", failed: "Failed", killed: "Stopped", done: "Done" } as Record<string, string>)[t.status];

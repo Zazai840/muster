@@ -152,7 +152,7 @@ export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?
 /** Fix, review, then land the fix; a result that does not make it all the way is flagged for the person with the reason. */
 async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictFixer, s: MergeState, lock: NonNullable<MergeOptions["lock"]>): Promise<{ s: MergeState; reason: string }> {
   const flag = (why: string, to: MergeState) => {
-    const reason = `the merge conflicted and ${why.replace(/\.+$/, "")}.`;
+    const reason = `merging needed a fix and ${why.replace(/\.+$/, "")}.`;
     store.update(t.id, { merging: null, facts: JSON.stringify({ ...(JSON.parse(store.task(t.id)!.facts!) as Facts), returned: reason }) });
     store.event(t.id, "returned", { why });
     return { s: to, reason };
@@ -166,14 +166,15 @@ async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictF
     const r = await fixer.review(t, repo, fix.commit);
     s = step(s, { t: "review", commit: fix.commit, agrees: r.agrees });
     if (s.phase === "returned") return flag(`the senior review did not agree with the fix: ${r.reason}`, s);
-    // Fast-forward only: the fix was made on `base`, so a main that moved since lands nothing.
+    // Only git steps hold the lock. If main moved while the fix was made, the reviewed fix commit is merged onto the new main when that is clean.
     return await lock(async () => {
-      if ((await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base) return flag("the project moved on while the fix was made", step(s, { t: "failed" }));
+      const moved = (await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base;
       s = step(s, { t: "landed", commit: fix.commit });
       try {
-        await git(repo, "merge", "--ff-only", fix.commit);
+        await git(repo, "merge", ...(moved ? ["--no-ff", "-m", titleOf(t)] : ["--ff-only"]), fix.commit);
       } catch (e) {
-        return flag(`the fix could not be merged: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
+        await git(repo, "merge", "--abort").catch(() => {});
+        return flag(moved ? "the project moved on while it was made and it no longer merges cleanly" : `it could not be merged: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
       }
       return { s, reason: "" };
     });

@@ -70,7 +70,7 @@ test("a senior review that disagrees merges nothing and returns the result flagg
   assert.equal(fx.git("rev-parse", "HEAD"), before, "main moved without an agreeing review");
   assert.equal(store.task(1)!.verdict, null);
   const [item] = inbox(store, 1).flagged;
-  assert.equal(item.flag, "Flagged: the merge conflicted and the senior review did not agree with the fix: both lines were kept but the order looks wrong.");
+  assert.equal(item.flag, "Flagged: merging needed a fix and the senior review did not agree with the fix: both lines were kept but the order looks wrong.");
   assert.ok(item.body.startsWith(item.flag!));
   assert.equal(fx.git("branch", "--list", "muster/*-fix").trim(), "");
   store.close();
@@ -105,7 +105,7 @@ test("a fix that leaves conflict markers is refused before any review", async ()
   conflictOnMain(fx);
   const before = fx.git("rev-parse", "HEAD");
   const r = await approve(store, fx.dir, 1, conflictFixer(store, { agents: { claude: sloppy } }));
-  assert.deepEqual(r, { ok: false, error: "Flagged: the merge conflicted and the agent left conflict markers in shared.txt." });
+  assert.deepEqual(r, { ok: false, error: "Flagged: merging needed a fix and the agent left merge markers in shared.txt." });
   assert.equal(fx.git("rev-parse", "HEAD"), before);
   assert.equal(calls.filter((c) => c.role === "review").length, 0);
   store.close();
@@ -140,8 +140,8 @@ test("send back queues the note on the result's branch, resumes its session, and
   store.close();
 });
 
-// Intent: the captain's answer "Run the fix outside the queue; only git steps wait" - another result can be approved while a conflict fix runs, and the fix still lands under its own approval.
-test("while a conflict fix runs, another result can be approved; only git steps take the queue", async () => {
+/** Two results, the first conflicting with main; `whileFixing` changes main after the fix started, then the fix is let finish. */
+async function duringFix(whileFixing: (fx: ReturnType<typeof fixtureRepo>) => void) {
   const fx = fixtureRepo([], GATE);
   const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
   const agent: Agent = async (c) => {
@@ -168,13 +168,33 @@ test("while a conflict fix runs, another result can be approved; only git steps 
   assert.equal(inbox(store, id).ready.map((i) => i.id).join(), "2", "the result under repair is out of the Inbox, the other stays");
   assert.deepEqual(await approve(store, fx.dir, 2, undefined, { lock }), { ok: true }, "the other result merges while the fix is running");
   assert.deepEqual(await approve(store, fx.dir, 1, undefined, { lock }), { ok: false, error: "task 1 is not in the inbox" }, "a second Approve of the result under repair is refused");
-
+  whileFixing(fx);
   await atFix;
   release();
-  const r = await first;
-  // Approving the other result moved main while the fix was made, so the fix, which was reviewed on the old main, must not land.
-  assert.equal(r.ok, false);
-  assert.match(inbox(store, id).flagged[0].flag!, /^Flagged: the merge conflicted and the project moved on while the fix was made\.$/);
-  assert.equal(readFileSync(join(fx.dir, "shared.txt"), "utf8"), "main\n");
+  return { fx, store, id, result: await first };
+}
+
+// Intent: the captain's answers "Run the fix outside the queue; only git steps wait" and "Merge the reviewed fix onto the new main if clean" - another result can be approved while a fix runs, and the fix still lands.
+test("while a fix runs another result is approved, and the reviewed fix then merges onto the moved main", async () => {
+  const { fx, store, result } = await duringFix(() => {});
+  assert.deepEqual(result, { ok: true });
+  assert.equal(readFileSync(join(fx.dir, "shared.txt"), "utf8"), "main\nresult\n");
+  assert.equal(readFileSync(join(fx.dir, "other.txt"), "utf8"), "result\n");
+  assert.equal(fx.git("log", "-1", "--format=%s").trim(), "feat: shared.txt");
+  assert.equal(fx.git("status", "--porcelain").trim(), "");
+  store.close();
+});
+
+test("a reviewed fix that no longer merges cleanly onto the moved main lands nothing and returns the result flagged", async () => {
+  const { fx, store, id, result } = await duringFix((f) => {
+    writeFileSync(join(f.dir, "shared.txt"), "main again\n");
+    f.git("add", "-A");
+    f.git("commit", "-qm", "main changes shared.txt again");
+  });
+  const head = fx.git("rev-parse", "HEAD");
+  assert.equal(result.ok, false);
+  assert.match(inbox(store, id).flagged[0].flag!, /^Flagged: merging needed a fix and the project moved on while it was made and it no longer merges cleanly\.$/);
+  assert.equal(fx.git("rev-parse", "HEAD"), head);
+  assert.equal(fx.git("status", "--porcelain", "--", ".", ":!.muster").trim(), "", "no merge is left half-done");
   store.close();
 });

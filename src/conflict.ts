@@ -44,7 +44,7 @@ export function conflictFixer(store: Store, o: { agents?: Record<string, Agent> 
         const r = await agent(who)(ctx(fixPrompt(t.goal, files), "merge", space.path, space.isolated));
         spend(t, r.costUsd);
         const left = files.filter((f) => MARKER.test(readFileSync(join(space.path, f), "utf8")));
-        if (left.length) return { reason: `the agent left conflict markers in ${left.join(", ")}` };
+        if (left.length) return { reason: `the agent left merge markers in ${left.join(", ")}` };
         await git(space.path, "add", "-A");
         await git(space.path, "commit", "-m", titleOf(t));
         const commit = (await git(space.path, "rev-parse", "HEAD")).stdout.trim();
