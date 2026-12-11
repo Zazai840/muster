@@ -1020,3 +1020,13 @@ where: card muster-desktop-open-design
 asked: Where a merge-conflict fix and its senior review show
 picked: B · Team only: the Inbox shows only what needs you, the fix is out of sight
 where: card muster-desktop-plan (question 4)
+
+## A167 · desktop build · 2026-12-11
+asked: Where the Send back note is typed
+picked: A · The note opens above the buttons; Approve and merge, Send back and Drop stay in one row. Send back opens it, a second press sends, Escape closes it
+where: card send-back-note-layout
+
+## A168 · desktop build · 2026-12-11
+asked: Team words for a merge-conflict fix and a sent-back result
+picked: "Fixing conflict", "Reviewing fix" and "Sent back", in the style of the plan mock's "Fixing conflict" (builder's call, not a captain pick)
+where: card send-back-note-layout

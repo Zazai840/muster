@@ -304,11 +304,14 @@ test("send back: s opens the note, the result leaves the Inbox, the redo returns
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#note").count(), 0);
   await page.getByRole("button", { name: /^Send back/ }).click();
-  await page.getByRole("button", { name: "Send back", exact: true }).click();
+  const ys = await page.locator(".actions button").evaluateAll((bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)));
+  assert.equal(new Set(ys).size, 1, "Approve and merge, Send back and Drop stay in one row beside the open note");
+  assert.ok((await page.locator("#note").boundingBox())!.y < ys[0], "the note sits above the buttons");
+  await page.getByRole("button", { name: /^Send back/ }).click();
   assert.equal(await page.locator('[role="option"]').count(), 3, "an empty note sends nothing");
   assert.match(await page.locator(".err").innerText(), /needs a note/);
   await page.locator("#note").fill("also say hello");
-  await page.getByRole("button", { name: "Send back", exact: true }).click();
+  await page.getByRole("button", { name: /^Send back/ }).click();
   await page.waitForFunction((t) => ![...document.querySelectorAll('[role="option"]')].some((o) => o.textContent === t) , title);
   assert.equal(fx.git("rev-parse", "HEAD"), head, "sending back merged something");
   await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].some((o) => /again/.test(o.textContent!)));
@@ -336,7 +339,7 @@ test("a forced conflict is fixed and merged under the one approval, with the fix
   await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].length <= 2);
   assert.equal(await page.locator('[role="option"]').allInnerTexts().then((r) => r.filter((x) => /feature 1/.test(x)).length), 0, "the fix shows no Inbox row");
   await page.evaluate(() => (location.hash = "#team"));
-  await page.getByText("Fixing a conflict").waitFor();
+  await page.getByText("Fixing conflict").waitFor();
   await shot(page, "conflict-fixing-team-1280-dark");
   await page.waitForFunction(() => [...document.querySelectorAll("tbody td:first-child")].some((c) => c.textContent === "Merged"));
   assert.equal(readFileSync(join(fx.dir, "f1.txt"), "utf8"), "main\n1\n");

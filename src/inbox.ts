@@ -84,54 +84,79 @@ export function inbox(store: Store, runId: number) {
 export type RepoFor = string | ((t: Task) => string);
 const repoOf = (r: RepoFor, t: Task) => (typeof r === "string" ? r : r(t));
 
-export type Outcome = { ok: true } | { ok: false; error: string };
+export type Outcome = { ok: true; fixing?: true } | { ok: false; error: string };
+
+/** How callers keep git steps from overlapping: the service queues them; a lone command needs no queue. */
+export interface MergeOptions {
+  lock?: <T>(f: () => Promise<T>) => Promise<T>;
+  /** Called once a conflict fix is under way and the result is hidden from the Inbox. */
+  marked?: () => void;
+}
+const direct = <T,>(f: () => Promise<T>) => f();
 
 /**
  * The only place a result merges, and only for a result the person named: approve is never called by the fleet.
  * A conflict goes to `fixer` when there is one: the fix merges only if its review agrees, under this same approval.
+ * Only git steps take `lock`; the fix and its review, which take minutes, run outside it.
  */
-export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?: ConflictFixer): Promise<Outcome> {
-  const t = store.task(id);
-  if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
-  const repo = repoOf(repoFor, t);
+export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?: ConflictFixer, o: MergeOptions = {}): Promise<Outcome> {
+  const lock = o.lock ?? direct;
+  const t0 = store.task(id);
+  const repo = t0 && repoOf(repoFor, t0);
   let s: MergeState = step(waiting(), { t: "approve" });
-  // The merge is staged, not committed, until the rules have allowed it.
-  const staged = await git(repo, "merge", "--no-ff", "--no-commit", t.branch!).then(() => true, () => false);
-  if (staged) {
-    s = step(s, { t: "clean" });
-    // A branch already in main stages nothing, and there is then nothing to commit.
-    const pending = await git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").then(() => true, () => false);
-    if (pending)
+  const first = await lock<Outcome | "conflict">(async () => {
+    // Checked under the lock so a second Approve of the same result finds it already claimed.
+    const t = store.task(id);
+    if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
+    // The merge is staged, not committed, until the rules have allowed it.
+    const staged = await git(repo!, "merge", "--no-ff", "--no-commit", t.branch!).then(() => true, () => false);
+    if (staged) {
       try {
-        await git(repo, "commit", "-m", titleOf(t));
-      } catch {
-        await git(repo, "merge", "--abort").catch(() => {});
-        return { ok: false, error: `Couldn't merge task ${id}. Nothing changed.` };
+        s = step(s, { t: "clean" });
+      } catch (e) {
+        await git(repo!, "merge", "--abort").catch(() => {});
+        throw e;
       }
-  } else {
-    const conflicted = (await git(repo, "diff", "--name-only", "--diff-filter=U").catch(() => ({ stdout: "" }))).stdout.trim() !== "";
-    await git(repo, "merge", "--abort").catch(() => {});
+      // A branch already in main stages nothing, and there is then nothing to commit.
+      const pending = await git(repo!, "rev-parse", "-q", "--verify", "MERGE_HEAD").then(() => true, () => false);
+      if (pending)
+        try {
+          await git(repo!, "commit", "-m", titleOf(t));
+        } catch {
+          await git(repo!, "merge", "--abort").catch(() => {});
+          return { ok: false, error: `Couldn't merge task ${id}. Nothing changed.` };
+        }
+      store.update(id, { verdict: "merged", decided_at: Date.now() });
+      store.event(id, "merged");
+      await deleteBranch(repo!, t.branch!);
+      return { ok: true };
+    }
+    const conflicted = (await git(repo!, "diff", "--name-only", "--diff-filter=U").catch(() => ({ stdout: "" }))).stdout.trim() !== "";
+    await git(repo!, "merge", "--abort").catch(() => {});
     if (!conflicted || !fixer) return { ok: false, error: `Couldn't merge task ${id}: a conflict. Nothing changed.` };
     s = step(s, { t: "conflict" });
-    const r = await fixConflict(store, t, repo, fixer, s);
-    if (r.s.phase === "returned") return { ok: false, error: `Flagged: ${r.reason}` };
-  }
+    store.setMerging(id, "fixing");
+    store.event(id, "conflict");
+    return "conflict";
+  });
+  if (first !== "conflict") return first;
+  o.marked?.();
+  const r = await fixConflict(store, store.task(id)!, repo!, fixer!, s, lock);
+  if (r.s.phase === "returned") return { ok: false, error: `Flagged: ${r.reason}` };
   store.update(id, { verdict: "merged", decided_at: Date.now(), merging: null });
   store.event(id, "merged");
-  await deleteBranch(repo, t.branch!);
+  await lock(() => deleteBranch(repo!, store.task(id)!.branch!));
   return { ok: true };
 }
 
 /** Fix, review, then land the fix; a result that does not make it all the way is flagged for the person with the reason. */
-async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictFixer, s: MergeState): Promise<{ s: MergeState; reason: string }> {
+async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictFixer, s: MergeState, lock: NonNullable<MergeOptions["lock"]>): Promise<{ s: MergeState; reason: string }> {
   const flag = (why: string, to: MergeState) => {
     const reason = `the merge conflicted and ${why.replace(/\.+$/, "")}.`;
     store.update(t.id, { merging: null, facts: JSON.stringify({ ...(JSON.parse(store.task(t.id)!.facts!) as Facts), returned: reason }) });
     store.event(t.id, "returned", { why });
     return { s: to, reason };
   };
-  store.setMerging(t.id, "fixing");
-  store.event(t.id, "conflict");
   try {
     const base = (await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim();
     const fix = await fixer.fix(t, repo);
@@ -142,14 +167,16 @@ async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictF
     s = step(s, { t: "review", commit: fix.commit, agrees: r.agrees });
     if (s.phase === "returned") return flag(`the senior review did not agree with the fix: ${r.reason}`, s);
     // Fast-forward only: the fix was made on `base`, so a main that moved since lands nothing.
-    if ((await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base) return flag("the project moved on while the fix was made", step(s, { t: "failed" }));
-    s = step(s, { t: "landed", commit: fix.commit });
-    try {
-      await git(repo, "merge", "--ff-only", fix.commit);
-    } catch (e) {
-      return flag(`the fix could not be merged: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
-    }
-    return { s, reason: "" };
+    return await lock(async () => {
+      if ((await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base) return flag("the project moved on while the fix was made", step(s, { t: "failed" }));
+      s = step(s, { t: "landed", commit: fix.commit });
+      try {
+        await git(repo, "merge", "--ff-only", fix.commit);
+      } catch (e) {
+        return flag(`the fix could not be merged: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
+      }
+      return { s, reason: "" };
+    });
   } catch (e) {
     return flag(`the fix failed: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
   } finally {
@@ -170,9 +197,9 @@ export async function sendBack(store: Store, repoFor: RepoFor, id: number, note:
 }
 
 /** The ready pile in one press. A flagged result is never in it. */
-export async function approveReady(store: Store, repo: RepoFor, runId: number, fixer?: ConflictFixer): Promise<Outcome[]> {
+export async function approveReady(store: Store, repo: RepoFor, runId: number, fixer?: ConflictFixer, o: MergeOptions = {}): Promise<Outcome[]> {
   const out: Outcome[] = [];
-  for (const i of inbox(store, runId).ready) out.push(await approve(store, repo, i.id, fixer));
+  for (const i of inbox(store, runId).ready) out.push(await approve(store, repo, i.id, fixer, o));
   return out;
 }
 

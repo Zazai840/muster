@@ -115,6 +115,5 @@ td:not(:nth-child(2)), th { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
-.confirm.note { flex-basis: 100%; }
-.confirm.note label { flex-basis: 100%; }
-.confirm.note textarea { flex: 1 1 320px; background: var(--glass); color: var(--text); border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: var(--sm); font: inherit; resize: vertical; }
+.note { display: flex; flex-direction: column; gap: var(--sm); margin-top: var(--lg); }
+.note textarea { background: var(--glass); color: var(--text); border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: var(--sm); font: inherit; resize: vertical; }

@@ -3,6 +3,7 @@
 Pattern: full-width table [A121]
 Columns: state, job, agent, project and space, cost, time [A127]
 Filters: waits on you, running, stuck, ready; spend today [A127]
+States added: Fixing conflict and Reviewing fix while an agent fixes a merge conflict (the result is out of the Inbox then); Sent back for a result sent back [A166, A168]
 Scale: designed for about 200 agents [A18]
 
 | State | Answer |

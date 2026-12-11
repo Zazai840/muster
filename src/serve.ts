@@ -101,7 +101,7 @@ export function snapshot(store: Store, settings: Settings) {
   const ready = new Set(box.ready.map((i) => i.id));
   const stateOf = (t: Task) =>
     t.verdict === "merged" ? "Merged" : t.verdict === "dropped" ? "Dropped" : t.verdict === "sent-back" ? "Sent back"
-    : activeMerge(t) === "fixing" ? "Fixing a conflict" : activeMerge(t) === "reviewing" ? "Reviewing the fix"
+    : activeMerge(t) === "fixing" ? "Fixing conflict" : activeMerge(t) === "reviewing" ? "Reviewing fix"
     : flagged.has(t.id) || t.status === "needs-you" ? "Waits on you"
     : ready.has(t.id) ? "Ready"
     : ({ pending: "Queued", running: "Running", failed: "Failed", killed: "Stopped", done: "Done" } as Record<string, string>)[t.status];
@@ -261,11 +261,20 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
 
       const body = await readJson(req);
       const id = Number(body.id);
-      if (url.pathname === "/api/approve") return outcome(res, await serial(() => approve(o.store, repoFor, id, fixer)));
+      if (url.pathname === "/api/approve") {
+        // A conflict fix takes minutes: answer once the result is marked as being fixed, and let it finish in the background.
+        let mark!: () => void;
+        const marked = new Promise<"fixing">((ok) => (mark = () => ok("fixing")));
+        const done = approve(o.store, repoFor, id, fixer, { lock: serial, marked: mark });
+        const first = await Promise.race([done, marked]);
+        if (first !== "fixing") return outcome(res, first);
+        done.catch(() => {}).finally(refresh);
+        return outcome(res, { ok: true, fixing: true });
+      }
       if (url.pathname === "/api/drop") return outcome(res, await serial(() => drop(o.store, repoFor, id)));
       if (url.pathname === "/api/approve-ready") {
         const runId = o.store.latestRunId();
-        return outcome(res, runId === null ? [] : await serial(() => approveReady(o.store, repoFor, runId, fixer)));
+        return outcome(res, runId === null ? [] : await approveReady(o.store, repoFor, runId, fixer, { lock: serial }));
       }
       if (url.pathname === "/api/send-back") {
         const r = await serial(() => sendBack(o.store, repoFor, id, String(body.note ?? "")));

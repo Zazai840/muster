@@ -4,7 +4,7 @@ Pattern: list on the left, full item on the right [A8]. Differs: flagged results
 Goal and main action: clear what needs you; Approve and merge [A67, A112]
 Order: a result reads like a pull request: flag reason as the first sentence, Why, What changed, Before, After, then one closing proof line [A123, A124, A125]
 Diff: not shown; an Open in Code link reaches it [A126]
-Actions: Approve and merge, Send back, Drop [A67, A120]
+Actions: Approve and merge, Send back, Drop [A67, A120]. Send back opens a note above the buttons, which stay in one row; a second press sends, Escape closes [A167]
 Sizes: under 900 px the sidebar collapses to icons; list and detail stay side by side [A118]
 Interaction: j/k move, a approve, s send back, d drop, ⇧A approve the ready pile, ⌘K ask bar; tab order sidebar, list, detail, actions [A120]
 Long titles: wrap, and rows grow taller [A119]

@@ -139,3 +139,42 @@ test("send back queues the note on the result's branch, resumes its session, and
   assert.equal(readFileSync(join(fx.dir, "shared.txt"), "utf8"), "result\nalso say hello\n");
   store.close();
 });
+
+// Intent: the captain's answer "Run the fix outside the queue; only git steps wait" - another result can be approved while a conflict fix runs, and the fix still lands under its own approval.
+test("while a conflict fix runs, another result can be approved; only git steps take the queue", async () => {
+  const fx = fixtureRepo([], GATE);
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const agent: Agent = async (c) => {
+    if (c.role === "merge") return fakeAgent(c);
+    if (c.role === "review") return { summary: "Verdict: pass", costUsd: 0, inputTokens: 1, outputTokens: 1 };
+    const file = /conflicting/.test(c.brief!) ? "shared.txt" : "other.txt";
+    writeFileSync(join(c.cwd, file), "result\n");
+    return { summary: report(file), costUsd: 0, inputTokens: 1, outputTokens: 1 };
+  };
+  const id = store.createRun("claude", 2, await currentCommit(fx.dir), ["a conflicting change", "an unrelated change"]);
+  await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, agents: { claude: agent } });
+  conflictOnMain(fx);
+
+  let release!: () => void;
+  let reached!: () => void;
+  const atFix = new Promise<void>((ok) => (reached = ok));
+  const slow: Agent = async (c) => (c.role === "merge" ? (await new Promise<void>((ok) => ((release = ok), reached())), agent(c)) : agent(c));
+  let queue: Promise<unknown> = Promise.resolve();
+  const lock = <T,>(f: () => Promise<T>) => { const r = queue.then(f); queue = r.catch(() => {}); return r; };
+  let mark!: () => void;
+  const marked = new Promise<void>((ok) => (mark = ok));
+  const first = approve(store, fx.dir, 1, conflictFixer(store, { agents: { claude: slow } }), { lock, marked: mark });
+  await marked;
+  assert.equal(inbox(store, id).ready.map((i) => i.id).join(), "2", "the result under repair is out of the Inbox, the other stays");
+  assert.deepEqual(await approve(store, fx.dir, 2, undefined, { lock }), { ok: true }, "the other result merges while the fix is running");
+  assert.deepEqual(await approve(store, fx.dir, 1, undefined, { lock }), { ok: false, error: "task 1 is not in the inbox" }, "a second Approve of the result under repair is refused");
+
+  await atFix;
+  release();
+  const r = await first;
+  // Approving the other result moved main while the fix was made, so the fix, which was reviewed on the old main, must not land.
+  assert.equal(r.ok, false);
+  assert.match(inbox(store, id).flagged[0].flag!, /^Flagged: the merge conflicted and the project moved on while the fix was made\.$/);
+  assert.equal(readFileSync(join(fx.dir, "shared.txt"), "utf8"), "main\n");
+  store.close();
+});

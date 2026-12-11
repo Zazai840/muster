@@ -104,10 +104,10 @@ function renderInbox() {
     const conf = S.confirm === cur.key
       ? `<div class="confirm" role="group" aria-label="Confirm drop"><span>Drop this result? It will not merge.</span><button class="glass" data-act="drop-yes"${dis}>Drop</button><button class="glass" data-act="drop-no">Keep</button></div>`
       : `<button class="glass" data-act="drop"${dis}>Drop<kbd>D</kbd></button>`;
-    const send = S.noting === cur.key
-      ? `<div class="confirm note" role="group" aria-label="Send back"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea><button class="glass" data-act="send-yes"${dis}>Send back</button><button class="glass" data-act="send-no">Cancel</button></div>`
-      : `<button class="glass" data-act="send"${dis}>Send back<kbd>S</kbd></button>`;
-    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}
+    const noting = S.noting === cur.key;
+    const note = noting ? `<div class="note"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea></div>` : "";
+    const send = `<button class="glass" data-act="${noting ? "send-yes" : "send"}"${dis}>Send back<kbd>S</kbd></button>`;
+    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}${note}
       <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${send}${conf}</div>${err}`;
   }
   main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
@@ -245,7 +245,6 @@ main.addEventListener("click", (e) => {
   if (t.dataset.key) { S.sel = t.dataset.key; S.confirm = null; S.noting = null; render(); $(`[data-key="${S.sel}"]`)?.focus(); }
   else if (t.dataset.act === "drop") { S.confirm = S.sel; render(); $('[data-act="drop-yes"]')?.focus(); }
   else if (t.dataset.act === "send") { S.noting = S.sel; render(); $("#note")?.focus(); }
-  else if (t.dataset.act === "send-no") { S.noting = null; render(); $('[data-act="send"]')?.focus(); }
   else if (t.dataset.act === "drop-no") { S.confirm = null; render(); $('[data-act="drop"]')?.focus(); }
   else if (t.dataset.act) decide(t.dataset.act === "drop-yes" ? "drop" : t.dataset.act === "send-yes" ? "send" : t.dataset.act);
   else if (t.dataset.filter) { S.filter = S.filter === t.dataset.filter ? null : t.dataset.filter; render(); }
