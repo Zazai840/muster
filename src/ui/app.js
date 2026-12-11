@@ -4,7 +4,8 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const main = $("#main");
 
-const S = { data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set() };
+const S = { data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
+  sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 
 // Costs arrive in dollars; Settings > Cost picks how they show.
@@ -42,7 +43,10 @@ function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("state", (e) => {
     S.offline = false;
+    const wasBusy = S.data?.projects.some((p) => setupBusy(p.setup));
     S.data = JSON.parse(e.data);
+    // Spaces ready: the person goes to the Inbox, nearest to the first agent (A171).
+    if (wasBusy && !S.data.projects.some((p) => setupBusy(p.setup)) && screen() === "spaces" && !S.data.projects.some((p) => p.setup?.steps.some((x) => x.state === "failed"))) location.hash = "#inbox";
     applyTheme();
     render();
   });
@@ -76,6 +80,7 @@ function bodyHtml(item) {
 function renderInbox() {
   const { flagged, ready } = S.data.inbox;
   const all = optionRows();
+  if (!all.length && firstRun()) return renderFirstRun();
   if (!all.length) {
     main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}<div class="empty"><p>Nothing needs you. Start a mission?</p></div>`;
     return;
@@ -223,26 +228,185 @@ function renderSettings() {
   </div>`;
 }
 
+// ---- spaces, add project, first run, sign in ----
+const ready = (p) => p.slots.filter((x) => x.state !== "missing" && x.state !== "starting").length;
+const setupDone = (st) => st && st.steps.every((x) => x.state === "done");
+const setupBusy = (st) => st && !setupDone(st);
+const firstRun = () => S.data.team.length === 0 && (!S.data.projects.length || S.data.projects.some((p) => setupBusy(p.setup)));
+
+async function signIn() {
+  const r = await post("/api/github/sign-in");
+  if (r?.error) S.errors.signin = r.error;
+  else delete S.errors.signin;
+  render();
+}
+
+function signInBlock() {
+  const g = S.data.github;
+  const err = S.errors.signin ? `<p class="err" role="alert">${esc(S.errors.signin)}</p>` : "";
+  if (g.signIn) return `<p>Enter this code at ${esc(g.signIn.url.replace("https://", ""))}:</p><p class="code">${esc(g.signIn.code)}</p><p class="muted">Waiting for you to finish in the browser.</p>${err}`;
+  return `<div class="actions" style="margin-top:var(--md)"><button class="glass main" data-act="signin"${S.offline ? " disabled" : ""}>Sign in to GitHub</button></div>${err}`;
+}
+
+function renderSignIn() {
+  main.innerHTML = `<div class="empty"><div class="signin"><h1>Sign in to GitHub</h1><p>${S.data.github.signIn ? "" : "Your GitHub sign-in ended. Sign in again to carry on."}</p>${signInBlock()}</div></div>`;
+}
+
+async function loadRepos() {
+  if (S.repos !== null || S.data.github.state !== "in") return;
+  S.repos = "loading";
+  S.repoErr = null;
+  try {
+    const r = await fetch("/api/repos");
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    S.repos = j;
+  } catch (e) {
+    S.repos = null;
+    S.repoErr = e.message || "Couldn't reach GitHub.";
+  }
+  render();
+}
+
+function repoList() {
+  if (S.repoErr) return `<p class="err" role="alert">Couldn't load your repos: ${esc(S.repoErr)} <button class="glass" data-act="reload-repos">Retry</button></p>`;
+  if (!Array.isArray(S.repos)) return `<div role="status" aria-label="Loading repos"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>`;
+  const taken = new Set(S.data.projects.map((p) => p.name));
+  const q = S.q.trim().toLowerCase();
+  const shown = S.repos.filter((r) => !q || r.fullName.toLowerCase().includes(q));
+  if (!shown.length && q) return `<p class="muted">No repos match “${esc(S.q.trim())}”.</p>`;
+  return `<ul class="repos">${shown.map((r) => `<li><label><input type="checkbox" data-repo="${esc(r.fullName)}"${S.pick.has(r.fullName) ? " checked" : ""}${taken.has(r.name) ? " disabled" : ""}> <span class="titles">${esc(r.fullName)}</span> <span class="muted">${taken.has(r.name) ? "Already a project" : r.private ? "Private" : ""}</span></label></li>`).join("")}</ul>`;
+}
+
+function picker(cancel) {
+  const n = S.pick.size;
+  const err = S.errors.add ? `<p class="err" role="alert">${esc(S.errors.add)}</p>` : "";
+  return `<label class="vh" for="repo-q">Search your repos</label><input id="repo-q" type="search" placeholder="Search your repos" value="${esc(S.q)}">
+    <div id="repo-list" class="repo-box">${repoList()}</div>
+    <label class="spaces-n">Spaces for each project <input type="number" id="spaces-n" min="1" max="20" step="1" value="${S.spacesN}"></label>${err}
+    <div class="actions"><button class="glass main" data-act="add-repos"${n && !S.offline ? "" : " disabled"}>${n > 1 ? `Add ${n} projects` : "Add project"}</button>${cancel ? `<button class="glass" data-act="close-sheet">Cancel</button>` : ""}</div>`;
+}
+
+async function addRepos() {
+  const r = await post("/api/projects", { repos: [...S.pick], spaces: S.spacesN });
+  if (!r) return;
+  if (r.error) { S.errors.add = r.error; return render(); }
+  const bad = r.filter((x) => !x.ok);
+  S.errors.add = bad.map((x) => `${x.name}: ${x.error}`).join(" ") || null;
+  if (!S.errors.add) delete S.errors.add;
+  for (const x of r) if (x.ok) S.proj ??= x.name;
+  S.pick = new Set();
+  if (!bad.length) { S.sheet = false; S.q = ""; }
+  const st = await fetch("/api/state").then((x) => x.json()).catch(() => null);
+  if (st) S.data = st;
+  render();
+}
+
+const left = (eta) => (eta ? `About ${dur(Math.max(0, eta - Date.now()))} left` : "");
+
+function stepsPanel(sets, name) {
+  const steps = sets.flatMap((s) => s.steps);
+  const doneN = steps.filter((x) => x.state === "done").length;
+  const eta = Math.max(0, ...sets.map((s) => s.eta ?? 0));
+  const failed = steps.find((x) => x.state === "failed");
+  const mark = { done: "Done", running: "Starting", waiting: "Waiting", failed: "Failed" };
+  const retry = failed ? `<div class="actions"><button class="glass" data-act="retry"${S.offline ? " disabled" : ""}>Retry</button><button class="glass" data-act="remove-project">Remove project</button></div>` : "";
+  return `<div class="setup" aria-label="Starting spaces">
+    <div class="bar" role="progressbar" aria-label="Starting spaces" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round((doneN / steps.length) * 100)}"><span style="width:${(doneN / steps.length) * 100}%"></span></div>
+    <p class="muted" data-eta="${eta || ""}">${failed ? "" : left(eta)}</p>
+    <ol class="steps">${steps.map((x) => `<li class="st-${x.state}"><span>${esc(x.label)}</span><span class="muted">${mark[x.state]}</span>${x.error ? `<p class="err" role="alert">${esc(x.label)} didn't finish: ${esc(x.error.replace(/\.?$/, "."))} Retry?</p>` : ""}</li>`).join("")}</ol>${retry}</div>`;
+}
+setInterval(() => document.querySelectorAll("[data-eta]").forEach((e) => e.dataset.eta && (e.textContent = left(Number(e.dataset.eta)))), 1000);
+
+function renderFirstRun() {
+  const g = S.data.github;
+  const sets = S.data.projects.map((p) => p.setup).filter(Boolean);
+  const mark = (n, label, state) => `<span class="n" aria-hidden="true">${state === "done" ? "✓" : n}</span><h2>${label}</h2>`;
+  const signed = g.state === "in";
+  if (signed && !S.data.projects.length) loadRepos();
+  main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
+    <div class="empty first"><div class="panel firstrun"><ol>
+      <li class="${signed ? "done" : "now"}">${mark(1, "Sign in to GitHub", signed ? "done" : "now")}${signed ? `<p class="muted">Signed in as ${esc(g.user)}.</p>` : signInBlock()}</li>
+      <li class="${signed && !S.data.projects.length ? "now" : S.data.projects.length ? "done" : ""}">${mark(2, "Pick repos", S.data.projects.length ? "done" : "now")}${signed && !S.data.projects.length ? picker(false) : ""}</li>
+      <li class="${sets.length ? "now" : ""}">${mark(3, "Spaces created", "next")}${sets.length ? stepsPanel(sets) : ""}</li>
+    </ol></div></div>`;
+}
+
+function renderSpaces() {
+  const ps = S.data.projects;
+  const add = `<button class="glass main" data-act="open-sheet"${S.offline ? " disabled" : ""}>Add project</button>`;
+  if (S.sheet) loadRepos();
+  const sheet = S.sheet ? `<div class="scrim"><section class="sheet panel" role="dialog" aria-modal="true" aria-labelledby="sheet-h"><h2 id="sheet-h">Add project</h2>${picker(true)}</section></div>` : "";
+  let body;
+  if (!ps.length) body = `<div class="empty"><p>No projects yet. Add one to give your team spaces.</p></div>`;
+  else {
+    if (!ps.some((p) => p.name === S.proj)) S.proj = ps[0].name;
+    const cur = ps.find((p) => p.name === S.proj);
+    const status = (p) => (p.setup?.steps.some((x) => x.state === "failed") ? "Didn't start" : setupBusy(p.setup) ? `${ready(p)} of ${p.spaces} spaces ready` : p.slots.some((x) => x.state === "missing") ? "Not ready" : `${p.spaces} space${p.spaces === 1 ? "" : "s"}`);
+    const list = ps.map((p) => `<li role="option" class="row" data-proj="${esc(p.name)}" aria-selected="${p.name === S.proj}" tabindex="${p.name === S.proj ? 0 : -1}"><span class="titles">${esc(p.name)}</span><span class="muted" style="margin-left:auto">${status(p)}</span></li>`).join("");
+    const err = S.errors[`p:${cur.name}`] ? `<p class="err" role="alert">${esc(S.errors[`p:${cur.name}`])}</p>` : "";
+    const missing = !cur.setup && cur.slots.some((x) => x.state === "missing");
+    const conf = S.closing === cur.name
+      ? `<div class="confirm" role="group" aria-label="Confirm close"><span>Close space ${esc(cur.name)}/${cur.spaces}? Its copy of the project is deleted. Merged work is not touched.</span><button class="glass" data-act="close-yes">Close space</button><button class="glass" data-act="close-no">Keep</button></div>`
+      : `<button class="glass" data-act="close-space"${S.offline || cur.spaces < 2 ? " disabled" : ""}>Close space</button>`;
+    body = `<div class="split"><ul class="list panel" role="listbox" aria-label="Projects">${list}</ul>
+      <section class="detail panel" aria-label="Project">${cur.setup && !setupDone(cur.setup) ? stepsPanel([cur.setup]) : ""}
+        <h2 class="titles">${esc(cur.name)}</h2><p class="muted titles">${esc(cur.repo)}</p>
+        ${missing ? `<p class="flag-line">Some spaces are not ready. <button class="glass" data-act="retry">Retry</button></p>` : ""}
+        <ul class="slots">${cur.slots.map((x) => `<li><span>${esc(cur.name)}/${x.n}</span><span class="muted">${x.state === "in use" ? `In use: ${esc(x.job)}` : { ready: "Ready", starting: "Starting", missing: "Not ready" }[x.state]}</span></li>`).join("")}</ul>
+        <div class="actions">${conf}</div>${cur.spaces < 2 ? `<p class="muted">A project keeps at least one space.</p>` : ""}${err}</section></div>`;
+  }
+  main.innerHTML = `<div class="screen"${S.sheet ? " inert" : ""}><div class="head"><h1>Spaces</h1><span style="margin-left:auto">${add}</span></div>${banner()}${body}</div>${sheet}`;
+  if (S.sheet && !document.activeElement?.closest?.(".sheet")) $("#repo-q")?.focus();
+}
+
+async function spaceAct(act) {
+  const name = S.proj;
+  if (act === "close-space") { S.closing = name; return render(); }
+  if (act === "close-no") { S.closing = null; return render(); }
+  const path = act === "close-yes" ? "/api/spaces/close" : act === "retry" ? "/api/projects/retry" : "/api/projects/remove";
+  S.closing = null;
+  const r = await post(path, { name });
+  if (r?.error) S.errors[`p:${name}`] = r.error; else delete S.errors[`p:${name}`];
+  const st = await fetch("/api/state").then((x) => x.json()).catch(() => null);
+  if (st) S.data = st;
+  render();
+}
+
 // ---- shell ----
 function render() {
   if (!S.data) {
     main.innerHTML = `<div class="head"><h1>${esc(screen()[0].toUpperCase() + screen().slice(1))}</h1></div><div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>`;
     return;
   }
-  const keep = document.activeElement?.dataset?.key ?? document.activeElement?.dataset?.filter ?? document.activeElement?.id ?? null;
+  const keep = document.activeElement?.dataset?.key ?? document.activeElement?.dataset?.filter ?? document.activeElement?.dataset?.proj ?? document.activeElement?.id ?? null;
   const sc = screen();
+  const out = S.data.github.state === "expired";
+  $(".side").hidden = out;
+  if (out) return renderSignIn();
   document.querySelectorAll(".side a").forEach((a) => (a.dataset.screen === sc ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   const n = S.data.inbox.flagged.length;
   $("#n-inbox").textContent = n ? String(n) : "";
   $("#merged").textContent = String(S.data.inbox.mergedToday);
-  ({ inbox: renderInbox, team: renderTeam, settings: renderSettings }[sc] ?? renderInbox)();
-  if (keep) (document.getElementById(keep) ?? $(`[data-key="${keep}"]`) ?? $(`[data-filter="${keep}"]`))?.focus();
+  ({ inbox: renderInbox, team: renderTeam, spaces: renderSpaces, settings: renderSettings }[sc] ?? renderInbox)();
+  if (keep) {
+    const el = document.getElementById(keep) ?? $(`[data-key="${keep}"]`) ?? $(`[data-filter="${keep}"]`) ?? $(`[data-proj="${keep}"]`);
+    el?.focus();
+    if (el?.type === "search") el.setSelectionRange(el.value.length, el.value.length);
+  }
 }
 
 main.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove]");
+  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj]");
   if (!t) return;
-  if (t.dataset.key) { S.sel = t.dataset.key; S.confirm = null; S.noting = null; render(); $(`[data-key="${S.sel}"]`)?.focus(); }
+  if (t.dataset.proj) { S.proj = t.dataset.proj; S.closing = null; render(); $(`[data-proj="${S.proj}"]`)?.focus(); }
+  else if (t.dataset.act === "signin") signIn();
+  else if (t.dataset.act === "open-sheet") { S.sheet = true; render(); }
+  else if (t.dataset.act === "close-sheet") { S.sheet = false; S.q = ""; render(); $('[data-act="open-sheet"]')?.focus(); }
+  else if (t.dataset.act === "reload-repos") { S.repoErr = null; S.repos = null; render(); }
+  else if (t.dataset.act === "add-repos") addRepos();
+  else if (["close-space", "close-yes", "close-no", "retry", "remove-project"].includes(t.dataset.act)) spaceAct(t.dataset.act);
+  else if (t.dataset.key) { S.sel = t.dataset.key; S.confirm = null; S.noting = null; render(); $(`[data-key="${S.sel}"]`)?.focus(); }
   else if (t.dataset.act === "drop") { S.confirm = S.sel; render(); $('[data-act="drop-yes"]')?.focus(); }
   else if (t.dataset.act === "send") { S.noting = S.sel; render(); $("#note")?.focus(); }
   else if (t.dataset.act === "drop-no") { S.confirm = null; render(); $('[data-act="drop"]')?.focus(); }
@@ -251,9 +415,17 @@ main.addEventListener("click", (e) => {
   else if (t.dataset.addSub !== undefined) save({ subscriptions: [...S.data.settings.subscriptions, $("#add-sub").value] });
   else if (t.dataset.remove) save({ subscriptions: S.data.settings.subscriptions.filter((s) => s !== t.dataset.remove) });
 });
-main.addEventListener("input", (e) => { if (e.target.id === "note") S.note = e.target.value; });
+main.addEventListener("input", (e) => {
+  if (e.target.id === "note") S.note = e.target.value;
+  if (e.target.id === "spaces-n") S.spacesN = Number(e.target.value);
+  if (e.target.id !== "repo-q") return;
+  S.q = e.target.value;
+  $("#repo-list").innerHTML = repoList();
+});
 main.addEventListener("change", (e) => {
   const t = e.target;
+  if (t.dataset.repo) { t.checked ? S.pick.add(t.dataset.repo) : S.pick.delete(t.dataset.repo); const b = $('[data-act="add-repos"]'); b.disabled = !S.pick.size; b.textContent = S.pick.size > 1 ? `Add ${S.pick.size} projects` : "Add project"; return; }
+  if (t.id === "spaces-n") { S.spacesN = Number(t.value); return; }
   if (t.name === "theme" || t.name === "currency") save({ [t.name]: t.value });
   else if (t.dataset.notify) save({ notify: { [t.dataset.notify]: t.checked } });
   else if (t.id === "rate") save({ gbpPerUsd: Number(t.value) });
@@ -261,6 +433,7 @@ main.addEventListener("change", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && S.sheet) { S.sheet = false; S.q = ""; render(); $('[data-act="open-sheet"]')?.focus(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey || !S.data || screen() !== "inbox") return;
   if (e.key === "Escape" && S.noting) { S.noting = null; render(); $('[data-act="send"]')?.focus(); return; }
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;

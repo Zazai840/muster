@@ -7,6 +7,7 @@ import type { Agent } from "../src/agents.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { runFleet } from "../src/fleet.ts";
 import { startServe } from "../src/serve.ts";
+import type { GitHub } from "../src/spaces.ts";
 
 // Under `node --test` this makes nested runners print machine format instead of the pass/fail summary Muster reads.
 delete process.env.NODE_TEST_CONTEXT;
@@ -54,8 +55,32 @@ export function script(dir: string, name: string, body: string) {
 const report = (n: number) => `Title: feat: add feature ${n}\n## Intent\nPeople asked for feature ${n}.\n## What changed\nAdds f${n}.txt.\n## Verified\nRan the gate.\n## Risk\nlow\n## Not done\nnothing`;
 const GATE = { "muster.json": JSON.stringify({ gate: "test ! -e FAIL && printf '# pass 5\\n# fail 0\\n'" }) };
 
+/** A stand-in for gh: each "GitHub repo" is a local git repo, so a clone is a real `git clone`. */
+export function fakeGithub(remotes: Record<string, string> = {}, o: { user?: string | null; failClone?: string[] } = {}) {
+  const st = { user: o.user === undefined ? "me" : o.user, failClone: new Set(o.failClone ?? []), offline: false, delayMs: 0, cloned: [] as string[] };
+  const gh: GitHub = {
+    async user() {
+      if (st.offline) throw new Error("getaddrinfo ENOTFOUND api.github.com");
+      return st.user;
+    },
+    async signIn() {
+      return { code: "ABCD-1234", url: "https://github.com/login/device" };
+    },
+    async repos() {
+      return Object.keys(remotes).map((fullName) => ({ name: fullName.split("/")[1], fullName, description: "", private: fullName.startsWith("me/priv") }));
+    },
+    async clone(fullName, dest) {
+      if (st.failClone.delete(fullName)) throw new Error(`could not read from remote repository ${fullName}`);
+      await new Promise((ok) => setTimeout(ok, st.delayMs));
+      execFileSync("git", ["clone", "-q", remotes[fullName], dest]);
+      st.cloned.push(fullName);
+    },
+  };
+  return Object.assign(gh, { st });
+}
+
 /** A served team of `n` finished agents in a fixture repo; the 3rd fails the gate, so it is the one flagged result. */
-export async function served(n: number) {
+export async function served(n: number, github: GitHub = fakeGithub()) {
   const fx = fixtureRepo([], GATE);
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
@@ -67,7 +92,7 @@ export async function served(n: number) {
     return { summary: report(k), costUsd: 0.1, inputTokens: 1, outputTokens: 1 };
   };
   await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent });
-  const s = await startServe({ store, repo: fx.dir, home, pollMs: 50 });
+  const s = await startServe({ store, repo: fx.dir, home, pollMs: 50, github });
   const cookie = `muster=${s.token}`;
   const call = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
     fetch(`http://127.0.0.1:${s.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { cookie, "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
