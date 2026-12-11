@@ -74,12 +74,17 @@ export function inbox(store: Store, runId: number) {
   };
 }
 
+/** One repo for every result, or the repo each result's project lives in. */
+export type RepoFor = string | ((t: Task) => string);
+const repoOf = (r: RepoFor, t: Task) => (typeof r === "string" ? r : r(t));
+
 export type Outcome = { ok: true } | { ok: false; error: string };
 
 /** The only place a result merges, and only for a result the person named: approve is never called by the fleet. */
-export async function approve(store: Store, repo: string, id: number): Promise<Outcome> {
+export async function approve(store: Store, repoFor: RepoFor, id: number): Promise<Outcome> {
   const t = store.task(id);
   if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
+  const repo = repoOf(repoFor, t);
   try {
     await git(repo, "merge", "--no-ff", "-m", (JSON.parse(t.facts!) as Facts).report.title ?? t.goal, t.branch!);
   } catch {
@@ -93,15 +98,16 @@ export async function approve(store: Store, repo: string, id: number): Promise<O
 }
 
 /** The ready pile in one press. A flagged result is never in it. */
-export async function approveReady(store: Store, repo: string, runId: number): Promise<Outcome[]> {
+export async function approveReady(store: Store, repo: RepoFor, runId: number): Promise<Outcome[]> {
   const out: Outcome[] = [];
   for (const i of inbox(store, runId).ready) out.push(await approve(store, repo, i.id));
   return out;
 }
 
-export async function drop(store: Store, repo: string, id: number): Promise<Outcome> {
+export async function drop(store: Store, repoFor: RepoFor, id: number): Promise<Outcome> {
   const t = store.task(id);
   if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
+  const repo = repoOf(repoFor, t);
   store.update(id, { verdict: "dropped", decided_at: Date.now() });
   store.event(id, "dropped");
   await deleteBranch(repo, branchFor(t));
