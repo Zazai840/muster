@@ -4,7 +4,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const main = $("#main");
 
-const S = { data: null, offline: false, sel: null, confirm: null, errors: {}, filter: null, leaving: new Set() };
+const S = { data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set() };
 const SUBS = ["Claude", "Codex", "Gemini"];
 
 // Costs arrive in dollars; Settings > Cost picks how they show.
@@ -104,8 +104,11 @@ function renderInbox() {
     const conf = S.confirm === cur.key
       ? `<div class="confirm" role="group" aria-label="Confirm drop"><span>Drop this result? It will not merge.</span><button class="glass" data-act="drop-yes"${dis}>Drop</button><button class="glass" data-act="drop-no">Keep</button></div>`
       : `<button class="glass" data-act="drop"${dis}>Drop<kbd>D</kbd></button>`;
-    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}
-      <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${conf}</div>${err}`;
+    const noting = S.noting === cur.key;
+    const note = noting ? `<div class="note"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea></div>` : "";
+    const send = `<button class="glass" data-act="${noting ? "send-yes" : "send"}"${dis}>Send back<kbd>S</kbd></button>`;
+    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}${note}
+      <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${send}${conf}</div>${err}`;
   }
   main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
     <div class="split"><ul class="list panel" role="listbox" aria-label="Results">${list.join("")}</ul>
@@ -118,7 +121,7 @@ function move(d) {
   const all = optionRows();
   const i = all.findIndex((r) => r.key === S.sel);
   S.sel = all[Math.min(all.length - 1, Math.max(0, i + d))]?.key ?? S.sel;
-  S.confirm = null;
+  S.confirm = S.noting = null;
   render();
   $(`[data-key="${S.sel}"]`)?.focus();
 }
@@ -129,14 +132,16 @@ async function decide(act) {
   const detail = $(".detail");
   let r;
   if (act === "approve-ready") r = await post("/api/approve-ready");
+  else if (act === "send") r = await post("/api/send-back", { id: Number(key.slice(1)), note: S.note });
   else r = await post(act === "approve" ? "/api/approve" : "/api/drop", { id: Number(key.slice(1)) });
   S.confirm = null;
   if (!r) return;
+  if (act === "send" && r.ok) (S.noting = null), (S.note = "");
   const bad = (Array.isArray(r) ? r : [r]).find((x) => !x.ok);
   if (bad) S.errors[key] = bad.error;
   else {
     delete S.errors[key];
-    if (act !== "drop") {
+    if (act !== "drop" && act !== "send") {
       detail?.classList.add("glow");
       await new Promise((ok) => setTimeout(ok, reduced() ? 0 : 300));
     }
@@ -237,14 +242,16 @@ function render() {
 main.addEventListener("click", (e) => {
   const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove]");
   if (!t) return;
-  if (t.dataset.key) { S.sel = t.dataset.key; S.confirm = null; render(); $(`[data-key="${S.sel}"]`)?.focus(); }
+  if (t.dataset.key) { S.sel = t.dataset.key; S.confirm = null; S.noting = null; render(); $(`[data-key="${S.sel}"]`)?.focus(); }
   else if (t.dataset.act === "drop") { S.confirm = S.sel; render(); $('[data-act="drop-yes"]')?.focus(); }
+  else if (t.dataset.act === "send") { S.noting = S.sel; render(); $("#note")?.focus(); }
   else if (t.dataset.act === "drop-no") { S.confirm = null; render(); $('[data-act="drop"]')?.focus(); }
-  else if (t.dataset.act) decide(t.dataset.act === "drop-yes" ? "drop" : t.dataset.act);
+  else if (t.dataset.act) decide(t.dataset.act === "drop-yes" ? "drop" : t.dataset.act === "send-yes" ? "send" : t.dataset.act);
   else if (t.dataset.filter) { S.filter = S.filter === t.dataset.filter ? null : t.dataset.filter; render(); }
   else if (t.dataset.addSub !== undefined) save({ subscriptions: [...S.data.settings.subscriptions, $("#add-sub").value] });
   else if (t.dataset.remove) save({ subscriptions: S.data.settings.subscriptions.filter((s) => s !== t.dataset.remove) });
 });
+main.addEventListener("input", (e) => { if (e.target.id === "note") S.note = e.target.value; });
 main.addEventListener("change", (e) => {
   const t = e.target;
   if (t.name === "theme" || t.name === "currency") save({ [t.name]: t.value });
@@ -255,7 +262,9 @@ main.addEventListener("change", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || !S.data || screen() !== "inbox") return;
+  if (e.key === "Escape" && S.noting) { S.noting = null; render(); $('[data-act="send"]')?.focus(); return; }
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (S.noting) return;
   if (e.key === "Escape" && S.confirm) { S.confirm = null; render(); $('[data-act="drop"]')?.focus(); return; }
   if (S.confirm) return;
   const cur = S.sel;
@@ -263,6 +272,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "k" || e.key === "ArrowUp" && e.target.getAttribute("role") === "option") { e.preventDefault(); move(-1); }
   else if (e.key === "A") decide("approve-ready");
   else if (e.key === "a") decide(cur === "pile" ? "approve-ready" : "approve");
+  else if (e.key === "s" && cur && cur !== "pile") { e.preventDefault(); S.noting = cur; render(); $("#note")?.focus(); }
   else if (e.key === "d" && cur && cur !== "pile") { S.confirm = cur; render(); $('[data-act="drop-yes"]')?.focus(); }
 });
 
@@ -270,7 +280,7 @@ $("#collapse").addEventListener("click", () => {
   const c = $(".side").classList.toggle("collapsed");
   $("#collapse").setAttribute("aria-pressed", String(c));
 });
-addEventListener("hashchange", () => { S.confirm = null; render(); });
+addEventListener("hashchange", () => { S.confirm = S.noting = null; render(); });
 addEventListener("online", () => { S.offline = false; render(); });
 addEventListener("offline", () => { S.offline = true; render(); });
 render();

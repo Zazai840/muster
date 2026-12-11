@@ -1,7 +1,7 @@
 import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { LocalProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
+import { sharedProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
@@ -63,7 +63,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
   const projects = o.projects ?? {};
   const place = (t: Task) => (t.project === null ? { repo: o.repo, spaces: run.concurrency, warm: false } : projects[t.project]);
   const providers = new Map<string, SpaceProvider>([[o.repo, o.provider]]);
-  const providerFor = (repo: string) => providers.get(repo) ?? providers.set(repo, new LocalProvider(repo)).get(repo)!;
+  const providerFor = (repo: string) => providers.get(repo) ?? providers.set(repo, sharedProvider(repo)).get(repo)!;
   store.setRunPid(runId, process.pid);
   // A task naming a project that is no longer registered can never start; say so instead of waiting on it.
   for (const t of store.tasks(runId)) {
@@ -89,6 +89,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     store.event(t.id, "started", { attempt: t.attempt });
     let space: Space | undefined;
     // A routed task already carries what the routing model call cost.
+    let session = t.session;
     const total: AgentResult = { summary: "", costUsd: t.cost_usd, inputTokens: t.input_tokens, outputTokens: t.output_tokens };
     const spend = (u: Partial<AgentResult> = {}) => {
       total.costUsd = sum(total.costUsd, u.costUsd);
@@ -100,6 +101,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       try {
         const r = await who(ctx);
         spend(r);
+        if (ctx.role === "code" && r.session) session = r.session;
         return r;
       } catch (e) {
         if (e instanceof AgentError) spend(e.usage);
@@ -146,7 +148,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         // Shell runs resolve on abort instead of throwing, so a kill must be noticed here.
         ac.signal.throwIfAborted();
         const prompt = buildPrompt({ brief: t.goal, level: t.level, rules, heldOut: heldFiles.size > 0, feedback });
-        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid }, roleAgent("junior"));
+        res = await call({ goal: prompt, brief: t.goal, role: "code", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid, ...(round === 1 && t.session && { resume: t.session }) }, roleAgent("junior"));
         if (!heldFiles.size) break;
         const r = await runHeldOut(heldFiles, cfg.testCommand!, space.path, ac.signal, onPid);
         ac.signal.throwIfAborted();
@@ -194,6 +196,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         error: review?.state === "failed" ? `review: ${review.reason}` : null,
         branch: committed ? branch : null,
         result: res.summary,
+        session,
         facts: JSON.stringify(facts),
         cost_usd: total.costUsd,
         input_tokens: total.inputTokens,
@@ -203,6 +206,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         finished_at: Date.now(),
       });
       store.event(t.id, committed ? "done" : "done-no-changes");
+      // The sent-back result's own branch is no longer needed once its redo has a branch of its own.
+      if (committed && t.parent) await deleteBranch(repo, branchFor(store.task(t.parent)!));
     } catch (e) {
       const killed = ac.signal.aborted || store.task(t.id)?.kill_requested;
       store.update(t.id, {

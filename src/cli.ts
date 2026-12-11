@@ -9,7 +9,8 @@ import { LocalProvider, currentCommit } from "./space.ts";
 import { isLevel, type Level } from "./rigor.ts";
 import type { Facts } from "./checks.ts";
 import { killTask, recover, runFleet, type ProjectMap } from "./fleet.ts";
-import { approve, approveReady, drop, inbox } from "./inbox.ts";
+import { approve, approveReady, drop, inbox, sendBack } from "./inbox.ts";
+import { conflictFixer } from "./conflict.ts";
 import { routeLines } from "./route.ts";
 import { startServe } from "./serve.ts";
 
@@ -27,6 +28,7 @@ const USAGE = `usage:
   muster inbox [task-id] [--repo DIR]
   muster approve <task-id> [--repo DIR]
   muster approve-ready [--repo DIR]
+  muster send-back <task-id> "<note>" [--repo DIR]
   muster drop <task-id> [--repo DIR]
   muster serve [--port N] [--repo DIR]`;
 
@@ -213,15 +215,20 @@ if (cmd === "project") {
     if (box.ready.length) console.log(`Ready pile: ${box.ready.length} with proof and no flag. Approve with: muster approve-ready`);
   }
 } else if (cmd === "approve" && arg) {
-  const r = await approve(store, repoFor, Number(arg));
+  const r = await approve(store, repoFor, Number(arg), conflictFixer(store));
   console.log(r.ok ? "Merged." : r.error);
   process.exitCode = r.ok ? 0 : 1;
 } else if (cmd === "approve-ready") {
   const id = store.latestRunId();
-  const rs = id === null ? [] : await approveReady(store, repoFor, id);
+  const rs = id === null ? [] : await approveReady(store, repoFor, id, conflictFixer(store));
   const bad = rs.filter((r) => !r.ok);
   console.log(`Merged ${rs.length - bad.length}.${bad.map((r) => `\n${(r as { error: string }).error}`).join("")}`);
   process.exitCode = bad.length ? 1 : 0;
+} else if (cmd === "send-back" && arg) {
+  const r = await sendBack(store, repoFor, Number(arg), arg2 ?? "");
+  console.log(r.ok ? `Sent back as task ${r.newId}. Running it now.` : r.error);
+  process.exitCode = r.ok ? 0 : 1;
+  if (r.ok) await drive(store.task(Number(arg))!.run_id);
 } else if (cmd === "drop" && arg) {
   const r = await drop(store, repoFor, Number(arg));
   console.log(r.ok ? "Dropped." : r.error);

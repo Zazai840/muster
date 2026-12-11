@@ -107,4 +107,6 @@ export interface Facts {
   report: Report;
   /** Careful tasks only. */
   review?: ReviewFact;
+  /** Why the last Approve and merge went nowhere after a conflict fix; the first sentence of the flag until the result is decided. */
+  returned?: string;
 }

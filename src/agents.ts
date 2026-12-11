@@ -7,7 +7,9 @@ export interface AgentCtx {
   goal: string;
   /** The brief alone; the fake agent builds its files from it. */
   brief?: string;
-  role?: "code" | "tests" | "review" | "route";
+  role?: "code" | "tests" | "review" | "route" | "merge";
+  /** The session a send-back wants continued; an agent that cannot resume starts fresh and the prompt still holds the note. */
+  resume?: string;
   cwd: string;
   signal: AbortSignal;
   /** True when the space keeps the agent away from the engineer's machine. */
@@ -21,6 +23,8 @@ export interface AgentResult {
   costUsd: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  /** The agent's conversation, when it keeps one that can be resumed. */
+  session?: string;
 }
 
 /** What an agent reported before it failed, so a failed task still shows money that was spent. */
@@ -55,6 +59,14 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
     const sure = score[0] && score[0].hits > (score[1]?.hits ?? 0);
     return { summary: JSON.stringify({ projects: sure ? [score[0].name] : [], confidence: sure ? "high" : "low" }), costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
   }
+  if (role === "merge") {
+    // Keeps both sides: drops the marker lines and leaves the text between them.
+    const { execFileSync } = await import("node:child_process");
+    const { readFileSync } = await import("node:fs");
+    for (const f of execFileSync("git", ["diff", "--name-only", "--diff-filter=U"], { cwd, encoding: "utf8" }).split("\n").filter(Boolean))
+      writeFileSync(`${cwd}/${f}`, readFileSync(`${cwd}/${f}`, "utf8").split("\n").filter((l) => !/^(<{7}|={7}|>{7})/.test(l)).join("\n"));
+    return { summary: "Kept both sides.", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
+  }
   if (role === "review") return { summary: "Verdict: pass", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   if (role === "tests") {
     mkdirSync(`${cwd}/test`, { recursive: true });
@@ -72,6 +84,7 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
 interface ClaudeResult {
   type: string;
   subtype?: string;
+  session_id?: string;
   result?: string;
   total_cost_usd?: number;
   usage?: { input_tokens?: number; output_tokens?: number };
@@ -80,7 +93,7 @@ type ClaudeQuery = (a: { prompt: string; options: Record<string, unknown> }) => 
 
 /** Claude through the Agent SDK. `queryFn` is injectable so tests need no network or key. */
 export function claudeAgent(queryFn?: ClaudeQuery): Agent {
-  return async ({ goal, cwd, signal, isolated, onPid, role }) => {
+  return async ({ goal, cwd, signal, isolated, onPid, role, resume }) => {
     const query: ClaudeQuery =
       queryFn ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ClaudeQuery);
     const abortController = new AbortController();
@@ -98,18 +111,32 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
     const readOnly = role === "route" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
-    const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess };
-    for await (const m of query({ prompt: goal, options })) {
-      if (m.type !== "result") continue;
-      const usage = {
-        costUsd: m.total_cost_usd ?? null,
-        inputTokens: m.usage?.input_tokens ?? null,
-        outputTokens: m.usage?.output_tokens ?? null,
-      };
-      if (m.subtype !== "success") throw new AgentError(`claude ended with ${m.subtype}`, usage);
-      return { summary: m.result ?? "", ...usage };
+    const run = async (resumeId?: string): Promise<AgentResult> => {
+      const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess, ...(resumeId && { resume: resumeId }) };
+      for await (const m of query({ prompt: goal, options })) {
+        if (m.type !== "result") continue;
+        const usage = {
+          costUsd: m.total_cost_usd ?? null,
+          inputTokens: m.usage?.input_tokens ?? null,
+          outputTokens: m.usage?.output_tokens ?? null,
+        };
+        if (m.subtype !== "success") throw new AgentError(`claude ended with ${m.subtype}`, usage);
+        return { summary: m.result ?? "", ...usage, ...(m.session_id && { session: m.session_id }) };
+      }
+      throw new Error("claude finished without a result message");
+    };
+    // Claude keeps sessions per folder, and a send-back runs in a fresh space, so the old session may not be found: start fresh then.
+    if (!resume) return run();
+    try {
+      return await run(resume);
+    } catch (e) {
+      // Any other failure may have spent money on real work; only a missing session is worth a fresh start.
+      if (signal.aborted || !/no conversation found|session.*not found/i.test((e as Error).message)) throw e;
+      const spent = e instanceof AgentError ? e.usage : {};
+      const r = await run();
+      const add = (a: number | null | undefined, b: number | null) => (a == null ? b : b === null ? a : a + b);
+      return { ...r, costUsd: add(spent.costUsd, r.costUsd), inputTokens: add(spent.inputTokens, r.inputTokens), outputTokens: add(spent.outputTokens, r.outputTokens) };
     }
-    throw new Error("claude finished without a result message");
   };
 }
 

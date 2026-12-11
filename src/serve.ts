@@ -2,8 +2,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join, extname } from "node:path";
-import { Store, musterHome, type Task } from "./db.ts";
-import { approve, approveReady, drop, inbox, type Item, type Outcome } from "./inbox.ts";
+import { Store, activeMerge, musterHome, type Task } from "./db.ts";
+import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
+import { conflictFixer } from "./conflict.ts";
+import { runFleet, type ProjectMap } from "./fleet.ts";
+import { sharedProvider } from "./space.ts";
+import { sameProcess } from "./proc.ts";
+import type { Agent } from "./agents.ts";
 import type { Facts } from "./checks.ts";
 
 export interface Settings {
@@ -95,7 +100,8 @@ export function snapshot(store: Store, settings: Settings) {
   const flagged = new Set(box.flagged.map((i) => i.id));
   const ready = new Set(box.ready.map((i) => i.id));
   const stateOf = (t: Task) =>
-    t.verdict === "merged" ? "Merged" : t.verdict === "dropped" ? "Dropped"
+    t.verdict === "merged" ? "Merged" : t.verdict === "dropped" ? "Dropped" : t.verdict === "sent-back" ? "Sent back"
+    : activeMerge(t) ? "Merging"
     : flagged.has(t.id) || t.status === "needs-you" ? "Waits on you"
     : ready.has(t.id) ? "Ready"
     : ({ pending: "Queued", running: "Running", failed: "Failed", killed: "Stopped", done: "Done" } as Record<string, string>)[t.status];
@@ -152,6 +158,8 @@ export interface ServeOptions {
   port?: number;
   /** How often the store is read for changes; tests shorten it. */
   pollMs?: number;
+  /** Agents by name; tests inject here. */
+  agents?: Record<string, Agent>;
 }
 
 export interface Serving {
@@ -172,6 +180,20 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     const r = queue.then(f);
     queue = r.catch(() => {});
     return r;
+  };
+
+  const fixer = conflictFixer(o.store, { agents: o.agents });
+  // A sent-back result is a new job; this service runs it unless another process is already running that run.
+  const driving = new Set<number>();
+  const kick = (runId: number) => {
+    const run = o.store.run(runId);
+    if (driving.has(runId) || (run.pid && run.pid !== process.pid && sameProcess(run.pid, run.pid_started))) return;
+    const projects: ProjectMap = {};
+    for (const t of o.store.tasks(runId)) if (t.project) projects[t.project] = { repo: repoFor(t), spaces: o.store.project(t.project)?.spaces ?? run.concurrency, warm: !!o.store.project(t.project) };
+    driving.add(runId);
+    runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
+      .catch(() => {})
+      .finally(() => driving.delete(runId));
   };
 
   const clients = new Set<ServerResponse>();
@@ -239,11 +261,25 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
 
       const body = await readJson(req);
       const id = Number(body.id);
-      if (url.pathname === "/api/approve") return outcome(res, await serial(() => approve(o.store, repoFor, id)));
+      if (url.pathname === "/api/approve") {
+        // A conflict fix takes minutes: answer once the result is marked as being fixed, and let it finish in the background.
+        let mark!: () => void;
+        const marked = new Promise<"fixing">((ok) => (mark = () => ok("fixing")));
+        const done = approve(o.store, repoFor, id, fixer, { lock: serial, marked: mark });
+        const first = await Promise.race([done, marked]);
+        if (first !== "fixing") return outcome(res, first);
+        done.catch(() => {}).finally(refresh);
+        return outcome(res, { ok: true, fixing: true });
+      }
       if (url.pathname === "/api/drop") return outcome(res, await serial(() => drop(o.store, repoFor, id)));
       if (url.pathname === "/api/approve-ready") {
         const runId = o.store.latestRunId();
-        return outcome(res, runId === null ? [] : await serial(() => approveReady(o.store, repoFor, runId)));
+        return outcome(res, runId === null ? [] : await approveReady(o.store, repoFor, runId, fixer, { lock: serial }));
+      }
+      if (url.pathname === "/api/send-back") {
+        const r = await serial(() => sendBack(o.store, repoFor, id, String(body.note ?? "")));
+        if (r.ok) kick(o.store.task(id)!.run_id);
+        return outcome(res, r);
       }
       if (url.pathname === "/api/settings") {
         settings = changeSettings(settings, body);

@@ -30,7 +30,7 @@ export interface SpaceProvider {
   create(taskId: number, base: string, label?: string, keptReady?: string): Promise<Space>;
 }
 
-const git = (cwd: string, ...args: string[]) =>
+export const git = (cwd: string, ...args: string[]) =>
   sh("git", ["-c", "user.name=muster", "-c", "user.email=muster@localhost", ...args], { cwd });
 
 /** git worktrees inside `<repo>/.muster/spaces`; a project's numbered spaces sit in `<project>/<n>` there. Not isolated: the agent runs as the engineer. */
@@ -86,6 +86,10 @@ export class LocalProvider implements SpaceProvider {
     };
   }
 }
+
+const shared = new Map<string, LocalProvider>();
+/** One provider per repo for the whole process: its lock is what keeps concurrent worktree add and prune calls from colliding. */
+export const sharedProvider = (repo: string): LocalProvider => shared.get(repo) ?? shared.set(repo, new LocalProvider(repo)).get(repo)!;
 
 export async function removeWorktree(repo: string, path: string) {
   rmSync(path, { recursive: true, force: true });

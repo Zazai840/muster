@@ -1015,3 +1015,18 @@ where: card muster-desktop-open-design
 asked: Settings, first use and partial (subscriptions)
 picked: List only connected ones, with one Add subscription button. Settings has no search, so no results is not built
 where: card muster-desktop-open-design
+
+## A166 · desktop build · 2026-12-11
+asked: Where a merge-conflict fix and its senior review show
+picked: B · Team only: the Inbox shows only what needs you, the fix is out of sight
+where: card muster-desktop-plan (question 4)
+
+## A167 · desktop build · 2026-12-11
+asked: Where the Send back note is typed
+picked: A · The note opens above the buttons; Approve and merge, Send back and Drop stay in one row. Send back opens it, a second press sends, Escape closes it
+where: card send-back-note-layout
+
+## A168 · desktop build · 2026-12-11
+asked: Team words for a merge-conflict fix and a sent-back result
+picked: Written in: "don't need to mention conflicts to user. completed work is presented in the form of prs". So no word mentions a conflict: Team shows Merging while a fix and its review run, a returned result's flag reads "merging needed a fix and ...", and a sent-back result reads Sent back (builder's reading of the answer)
+where: card team-state-words

@@ -47,6 +47,7 @@
 1. Inbox: Approve and merge; the merge fails on a conflict [A41]
 2. The same agent fixes it, with a review from a senior model [A41]
 3. If the senior review agrees, the approval stands and the result merges [A71]
+4. The fix and its review show in Team only; the Inbox shows a result again only when the review did not agree, flagged with the reason first [A166]
 
 ## Start a mission [A38]
 1. Planner: the person gives a big goal; the planner splits it into jobs [A3, A11, A30, A37]
@@ -65,5 +66,4 @@
 ## Open
 - Where questions from agents appear and are answered
 - The steps of Add project on Spaces
-- Where the merge-conflict fix and its senior review show
 - Where a big mission starts
