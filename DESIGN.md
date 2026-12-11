@@ -147,6 +147,9 @@ components:
 - Buttons are {size.button} high; that height applies to buttons only. [A92, A94]
 - Rows are the list-row component. [A88, A89, A94]
 
+## Code
+- Code reads a result's diff: changed files in a list on the left, the picked file's changes on the right, as the Inbox lays out list and detail. Type is the body font; added and removed lines carry a + or − sign in success or danger, with no fill behind them. [A182, A183]
+
 ## Do's and Don'ts
 - Do keep one main button per screen. [A83, A93]
 - Don't make it look AI generated. [A148]
@@ -154,7 +157,6 @@ components:
 - Don't ping: notify only for the four events. [A47, A55]
 
 ## Open
-- The layout of Code
 - The text-on-accent colours: no filled accent remains since all buttons became glass
 - A product whose look the person dislikes
 - The logo

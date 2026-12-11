@@ -1099,3 +1099,20 @@ builder's calls, not asked, each open in design/screens/proposals.md:
 - Approve needs a pick; when Muster cannot tell the project it asks, as the ask bar does; the chosen option and the notes on it go to the Planner as the request.
 - Empty: "No proposals yet. Ask the bar to "Propose …" something."; the sidebar badge counts Ready proposals; a restart turns a stuck Revising back to Ready.
 where: proposals build
+
+## A182 · desktop build · 2026-12-11
+asked: Layout of Code (the diff, files and notes)
+shown: A · Files left, diff right; B · One scroll, notes in the margin; C · One change at a time (playable, none recommended)
+picked: A · Files left, diff right: the Inbox's list-and-detail pattern; one file at a time
+where: card muster-code-layout
+
+## A183 · desktop build · 2026-12-11
+asked: Code typeface and changed-line marks, which DESIGN.md leaves open
+shown: monospace with coloured text; monospace with a faint tint; the body font with +/− signs
+picked: The body font at 13 px, with +/− signs in success and danger
+where: card muster-code-layout
+
+## A184 · desktop build · 2026-12-11
+asked: Code, states the design left open (no results, first use, partial, done)
+picked: Builder's reading, not asked: with no result open, Code says "Open a result in Code from the Inbox."; a result already decided says "That result isn't in the Inbox any more." with a link back; no first use, partial or done screen of its own. Notes written on a result stay in the window until sent. A note travels to the agent as "path, line n (the line): note"
+where: builder's reading of A131, A138

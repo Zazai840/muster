@@ -57,7 +57,8 @@ function connect() {
   };
 }
 
-const screen = () => (location.hash.slice(1) || "inbox");
+const screen = () => (location.hash.slice(1).split("/")[0] || "inbox");
+const codeId = () => Number(location.hash.split("/")[1]) || S.lastCode || null;
 
 // ---- inbox ----
 const rows = () => {
@@ -113,7 +114,7 @@ function renderInbox() {
     const noting = S.noting === cur.key;
     const note = noting ? `<div class="note"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea></div>` : "";
     const send = `<button class="glass" data-act="${noting ? "send-yes" : "send"}"${dis}>Send back<kbd>S</kbd></button>`;
-    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}${note}
+    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}<p><a class="link" href="#code/${cur.item.id}">Open in Code</a></p>${note}
       <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${send}${conf}</div>${err}`;
   }
   main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
@@ -618,6 +619,85 @@ async function spaceAct(act) {
   render();
 }
 
+// ---- code ----
+// Read only: the diff and the changed files of a result in the Inbox, with notes on lines. Notes go back through Send back; agents make every change.
+const noteKey = (f, l) => `${f}:${l.t}${l.n}`;
+async function loadCode(id) {
+  S.code = { id, state: "loading", notes: S.notes[id] ?? (S.notes[id] = {}), file: 0, open: null, draft: "" };
+  render();
+  try {
+    const r = await fetch(`/api/diff?id=${id}`);
+    const d = await r.json();
+    S.offline = false;
+    Object.assign(S.code, r.ok ? { state: "ok", ...d } : { state: "error", error: d.error });
+  } catch {
+    S.offline = true;
+    S.code.state = "offline";
+  }
+  render();
+}
+S.notes = {};
+
+function renderCode() {
+  const id = codeId();
+  const head = `<div class="head"><h1>Code</h1></div>${banner()}`;
+  if (!id) {
+    main.innerHTML = `${head}<div class="empty"><p>Open a result in Code from the Inbox.</p></div>`;
+    return;
+  }
+  if (S.code?.id !== id) { S.lastCode = id; loadCode(id); return; }
+  const c = S.code;
+  if (c.state === "loading") { main.innerHTML = `${head}<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>`; return; }
+  if (c.state === "error" || c.state === "offline") {
+    const msg = c.state === "offline" ? "You're offline. The code shows once you're back." : c.error;
+    main.innerHTML = `${head}<p class="err" role="alert">${esc(msg)} <a class="link" href="#inbox">Back to the Inbox</a></p>`;
+    return;
+  }
+  const keepScroll = $(".diff")?.scrollTop ?? 0;
+  const f = c.files[c.file] ?? c.files[0];
+  const total = Object.keys(c.notes).length;
+  const files = c.files.map((x, i) => `<li role="option" class="row" data-file="${i}" aria-selected="${i === c.file}" tabindex="${i === c.file ? 0 : -1}"><span class="titles grow">${esc(x.path)}</span>${x.add ? `<span class="add">+${x.add}</span>` : ""}${x.del ? `<span class="del"><span aria-hidden="true">−</span><span class="vh">minus </span>${x.del}</span>` : ""}</li>`).join("");
+  const lineHtml = (l) => {
+    const k = noteKey(f.path, l), saved = c.notes[k], open = c.open === k;
+    const sign = l.t === "+" ? "+" : l.t === "-" ? "−" : "";
+    const what = l.t === "+" ? "Added line" : l.t === "-" ? "Removed line" : "Line";
+    const row = `<div class="dl ${l.t === "+" ? "p" : l.t === "-" ? "m" : ""}${saved !== undefined ? " has" : ""}" role="button" tabindex="0" data-line="${esc(k)}" aria-label="${what} ${l.n}: ${esc(l.s)}. Add a note"><span class="sg" aria-hidden="true">${sign}</span><span class="tx">${esc(l.s) || "&nbsp;"}</span></div>`;
+    const form = open ? `<div class="cnote"><label for="cnote">What should change?</label><textarea id="cnote" rows="2" data-note="${esc(k)}">${esc(c.draft)}</textarea><div class="row-btns"><button class="glass" data-add="${esc(k)}">Add note</button><button class="glass" data-cancel>Cancel</button></div></div>`
+      : saved !== undefined ? `<div class="cnote saved"><span class="grow">${esc(saved)}</span><button class="glass" data-del="${esc(k)}" aria-label="Remove note on line ${l.n}">Remove</button></div>` : "";
+    return row + form;
+  };
+  const body = f
+    ? f.binary ? `<p class="muted">A binary file; nothing to read here.</p>`
+    : f.hunks.map((h) => `<div class="hunk">${h.map(lineHtml).join("")}</div>`).join("")
+    : `<p class="muted">No changes.</p>`;
+  const err = c.sendError ? `<p class="err" role="alert">${esc(c.sendError)}</p>` : "";
+  const dis = S.offline ? " disabled" : "";
+  main.innerHTML = `<div class="head"><h1>Code</h1><span class="muted titles">${esc(c.title)}</span><a class="link back" href="#inbox">Back to the Inbox</a></div>${banner()}
+    <div class="split"><ul class="list panel" role="listbox" aria-label="Changed files">${files}</ul>
+    <section class="detail panel code" aria-label="${f ? esc(f.path) : "Changes"}"><h2 class="titles">${f ? esc(f.path) : "No changes"}</h2>
+      <div class="diff">${body}${c.truncated && c.file === c.files.length - 1 ? `<p class="muted">The diff is long, so the end is cut.</p>` : ""}</div>
+      <div class="actions"><button class="glass main" data-send-notes${total && !dis ? "" : " disabled"}>Send notes back</button><span class="muted">${total ? `${total} note${total === 1 ? "" : "s"}` : "Click a line to add a note."}</span></div>${err}
+    </section></div>`;
+  const d = $(".diff");
+  if (d) d.scrollTop = keepScroll;
+}
+
+async function sendNotes() {
+  const c = S.code;
+  const lines = Object.entries(c.notes).map(([k, text]) => {
+    const [path, at] = [k.slice(0, k.lastIndexOf(":")), k.slice(k.lastIndexOf(":") + 1)];
+    const l = c.files.find((x) => x.path === path)?.hunks.flat().find((x) => `${x.t}${x.n}` === at);
+    return `- ${path}, ${l.t === "-" ? "removed line" : "line"} ${l.n} (${l.s.trim()}): ${text}`;
+  });
+  const r = await post("/api/send-back", { id: c.id, note: `Notes from reading your change:\n${lines.join("\n")}` });
+  if (!r) return;
+  if (!r.ok) { c.sendError = r.error; render(); return; }
+  delete S.notes[c.id];
+  S.code = null;
+  S.lastCode = null;
+  location.hash = "#inbox";
+}
+
 // ---- shell ----
 function render() {
   if (!S.data) {
@@ -635,7 +715,7 @@ function render() {
   const np = S.data.proposals.filter((x) => x.state === "ready").length;
   $("#n-proposals").textContent = np ? String(np) : "";
   $("#merged").textContent = String(S.data.inbox.mergedToday);
-  ({ inbox: renderInbox, team: renderTeam, proposals: renderProposals, planner: renderPlanner, spaces: renderSpaces, settings: renderSettings }[sc] ?? renderInbox)();
+  ({ inbox: renderInbox, team: renderTeam, proposals: renderProposals, planner: renderPlanner, spaces: renderSpaces, code: renderCode, settings: renderSettings }[sc] ?? renderInbox)();
   if (keep) {
     const el = document.getElementById(keep) ?? $(`[data-key="${keep}"]`) ?? $(`[data-filter="${keep}"]`) ?? $(`[data-proj="${keep}"]`);
     el?.focus();
@@ -644,9 +724,16 @@ function render() {
 }
 
 main.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj],[data-stop],[data-approve-m],[data-drop-m]");
+  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj],[data-stop],[data-approve-m],[data-drop-m],[data-file],[data-line],[data-add],[data-cancel],[data-del],[data-send-notes]");
   if (!t) return;
-  if (t.dataset.proj) { S.proj = t.dataset.proj; S.closing = null; render(); $(`[data-proj="${S.proj}"]`)?.focus(); }
+  const c = S.code;
+  if (t.dataset.file) { c.file = Number(t.dataset.file); c.open = null; render(); $(`[data-file="${c.file}"]`)?.focus(); }
+  else if (t.dataset.line) { c.open = t.dataset.line; c.draft = c.notes[c.open] ?? ""; render(); $("#cnote")?.focus(); }
+  else if (t.dataset.add !== undefined) { const v = c.draft.trim(); if (v) c.notes[t.dataset.add] = v; else delete c.notes[t.dataset.add]; c.open = null; render(); }
+  else if (t.dataset.cancel !== undefined) { const k = c.open; c.open = null; render(); $(`[data-line="${CSS.escape(k)}"]`)?.focus(); }
+  else if (t.dataset.del) { delete c.notes[t.dataset.del]; render(); }
+  else if (t.dataset.sendNotes !== undefined) sendNotes();
+  else if (t.dataset.proj) { S.proj = t.dataset.proj; S.closing = null; render(); $(`[data-proj="${S.proj}"]`)?.focus(); }
   else if (t.dataset.act === "signin") signIn();
   else if (t.dataset.act === "open-sheet") { S.sheet = true; render(); }
   else if (t.dataset.act === "close-sheet") { S.sheet = false; S.q = ""; render(); $('[data-act="open-sheet"]')?.focus(); }
@@ -667,6 +754,7 @@ main.addEventListener("click", (e) => {
 });
 main.addEventListener("input", (e) => {
   if (e.target.id === "note") S.note = e.target.value;
+  if (e.target.id === "cnote") S.code.draft = e.target.value;
   if (e.target.id === "spaces-n") S.spacesN = Number(e.target.value);
   if (e.target.id !== "repo-q") return;
   S.q = e.target.value;
@@ -684,6 +772,16 @@ main.addEventListener("change", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && S.sheet) { S.sheet = false; S.q = ""; render(); $('[data-act="open-sheet"]')?.focus(); return; }
+  if (screen() === "code" && S.code) {
+    if (e.key === "Escape" && S.code.open) { const k = S.code.open; S.code.open = null; render(); $(`[data-line="${CSS.escape(k)}"]`)?.focus(); }
+    else if ((e.key === "Enter" || e.key === " ") && (e.target.dataset?.line || e.target.dataset?.file)) { e.preventDefault(); e.target.click(); }
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target.dataset?.file) {
+      e.preventDefault();
+      const n = Math.min(S.code.files.length - 1, Math.max(0, S.code.file + (e.key === "ArrowDown" ? 1 : -1)));
+      $(`[data-file="${n}"]`)?.click();
+    }
+    return;
+  }
   if (e.metaKey || e.ctrlKey || e.altKey || !S.data || screen() !== "inbox") return;
   if (e.key === "Escape" && S.noting) { S.noting = null; render(); $('[data-act="send"]')?.focus(); return; }
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
@@ -703,7 +801,7 @@ $("#collapse").addEventListener("click", () => {
   const c = $(".side").classList.toggle("collapsed");
   $("#collapse").setAttribute("aria-pressed", String(c));
 });
-addEventListener("hashchange", () => { S.confirm = S.noting = null; render(); });
+addEventListener("hashchange", () => { S.confirm = S.noting = null; if (S.code && S.code.id !== codeId()) S.code = null; render(); });
 addEventListener("online", () => { S.offline = false; render(); });
 addEventListener("offline", () => { S.offline = true; render(); });
 render();

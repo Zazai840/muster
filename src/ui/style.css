@@ -214,3 +214,20 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .pstatus { margin-bottom: var(--md); }
 .ok { color: var(--success); }
 .ptools .chip[aria-pressed="true"], .mock-tabs .chip[aria-pressed="true"] { border-color: var(--text); font-weight: 600; }
+
+.link { color: var(--text); text-underline-offset: 3px; }
+.back { margin-left: auto; }
+.grow { flex: 1; min-width: 0; }
+/* Counts stay in text colour: success and danger on the selected row miss AA in light mode; the + and − already say which is which. */
+.detail.code { display: flex; flex-direction: column; }
+.diff { flex: 1; min-height: 0; overflow: auto; }
+.hunk + .hunk { margin-top: var(--md); padding-top: var(--md); border-top: 1px solid var(--panel-edge); }
+.dl { display: grid; grid-template-columns: var(--lg) 1fr; gap: var(--sm); padding: 2px var(--sm); border-radius: var(--radius); cursor: pointer; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.dl:hover { background: var(--row-selected); }
+.dl.p .sg { color: var(--success); } .dl.m .sg { color: var(--danger); }
+.dl.has { box-shadow: inset 2px 0 0 var(--warning); border-radius: 0 var(--radius) var(--radius) 0; }
+.cnote { display: flex; flex-direction: column; gap: var(--sm); margin: var(--sm) 0 var(--sm) var(--xl); padding: var(--sm) var(--md); background: var(--panel-fill); border: 1px solid var(--panel-edge); border-radius: var(--radius); }
+.cnote.saved { flex-direction: row; align-items: center; }
+.cnote textarea { background: var(--glass); color: var(--text); border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: var(--sm); font: inherit; resize: vertical; }
+.row-btns { display: flex; gap: var(--sm); }
+.detail.code .actions { margin-top: var(--lg); }

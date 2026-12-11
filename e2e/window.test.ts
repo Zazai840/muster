@@ -18,7 +18,7 @@ test("inbox opens first with the flagged result, the ready pile and a pull-reque
   const { s, done } = await served(8);
   const page = await open(s.url);
   assert.equal(await page.locator("main h1").innerText(), "Inbox");
-  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Proposals", "Team", "Planner", "Spaces", "Settings"]);
+  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Proposals", "Team", "Planner", "Spaces", "Code", "Settings"]);
   const rows = await page.locator('[role="option"]').allInnerTexts();
   assert.match(rows[0], /Flagged:\s+feat: add feature 3/);
   assert.equal(rows[1], "Ready pile · 7");
@@ -27,7 +27,7 @@ test("inbox opens first with the flagged result, the ready pile and a pull-reque
   assert.match(detail, /Flagged: the checks fail\./);
   for (const h of ["Why", "What changed", "After"]) assert.match(detail, new RegExp(h));
   assert.match(detail, /Checks ran and failed\./);
-  assert.equal(await page.getByText("Open in Code").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Open in Code" }).count(), 1);
   assert.equal(await page.getByRole("button", { name: /Send back/ }).count(), 1);
   assert.equal(await page.getByRole("button", { name: /^Approve and merge/ }).count(), 1);
   await shot(page, "inbox-1280-dark");
@@ -89,7 +89,7 @@ test("tab goes sidebar, list, detail, actions, and focus shows the 2 px blue rin
     seen.push(await page.evaluate(() => { const e = document.activeElement!; return e.closest("nav") ? "sidebar" : e.closest(".list") ? "list" : e.closest(".detail") ? (e.closest(".actions") ? "actions" : "detail") : "other"; }));
   }
   const order = seen.filter((v, i) => v !== seen[i - 1]);
-  assert.deepEqual(order.slice(0, 3), ["sidebar", "list", "actions"]);
+  assert.deepEqual(order.slice(0, 4), ["sidebar", "list", "detail", "actions"]);
   // The sidebar's length changes as screens land, so walk to the Approve button by name rather than by count.
   for (let i = 0; i < 20 && !(await page.evaluate(() => document.activeElement?.textContent?.startsWith("Approve and merge"))); i++) await page.keyboard.press("Tab");
   const ring = await page.evaluate(() => { const c = getComputedStyle(document.activeElement!); return [c.outlineWidth, c.outlineStyle, c.outlineColor]; });
@@ -338,4 +338,79 @@ test("a conflict fix the senior review rejects returns the result to the Inbox f
   assert.equal(fx.git("rev-parse", "HEAD"), head);
   await shot(page, "conflict-flagged-1280-dark");
   await done();
+});
+
+// Intent: brief - Code is reached from a result's Open in Code, shows its diff and files read only, takes notes on lines, and Send notes back goes through Send back; nothing merges, no editing (A29).
+test("Open in Code shows the diff read only; a note on a line goes back with Send notes back", async () => {
+  const { s, fx, store, calls, done } = await scripted();
+  try {
+    const head = fx.git("rev-parse", "HEAD");
+    const page = await open(s.url);
+    await page.keyboard.press("j");
+    await page.getByRole("link", { name: "Open in Code" }).click();
+    await page.waitForSelector(".diff .dl");
+    assert.match(page.url(), /#code\/1$/);
+    assert.equal(await page.locator("main h1").innerText(), "Code");
+    assert.deepEqual(await page.locator('[aria-label="Changed files"] .row').allInnerTexts().then((r) => r.map((x) => x.replace(/\s+/g, " "))), ["f1.txt +1"]);
+    assert.equal(await page.locator(".dl.p").first().innerText(), "+\n1");
+    assert.equal(await page.locator("textarea, [contenteditable]").count(), 0, "Code offers no way to edit");
+    const send = page.getByRole("button", { name: "Send notes back" });
+    assert.equal(await send.isDisabled(), true, "no notes, nothing to send");
+    await page.getByRole("button", { name: /Added line 1: 1/ }).click();
+    assert.equal(await page.evaluate(() => document.activeElement!.id), "cnote");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#cnote").count(), 0);
+    await page.getByRole("button", { name: /Added line 1: 1/ }).click();
+    await page.locator("#cnote").fill("name this better");
+    await shot(page, "code-note-1280-dark");
+    await page.getByRole("button", { name: "Add note" }).click();
+    assert.equal(await page.locator(".cnote.saved").innerText().then((t) => t.split("\n")[0]), "name this better");
+    assert.equal(await page.locator(".actions .muted").innerText(), "1 note");
+    assert.deepEqual(await violations(page), []);
+    await shot(page, "code-notes-1280-dark");
+    await send.click();
+    await page.waitForFunction(() => location.hash === "#inbox");
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].some((o) => /again/.test(o.textContent!)));
+    assert.equal(store.task(1)!.verdict, "sent-back");
+    assert.equal(fx.git("rev-parse", "HEAD"), head, "sending notes merged something");
+    const redo = calls.filter((c) => c.role === "code").at(-1)!;
+    assert.match(redo.brief!, /f1\.txt, line 1 \(1\): name this better/);
+  } finally {
+    await done();
+  }
+});
+
+// Intent: A138 - Code handles loading, error and offline as the Inbox does; a result already decided has no code to read.
+test("Code says so when its result is gone, and shows offline", async () => {
+  const { s, done } = await scripted();
+  try {
+    const page = await open(s.url, { hash: "#code/99" });
+    await page.waitForSelector("main .err");
+    assert.match(await page.locator("main .err").innerText(), /isn't in the Inbox any more\. Back to the Inbox/);
+    await page.evaluate(() => (location.hash = "#code/1"));
+    await page.waitForSelector(".diff .dl");
+    await page.evaluate(() => dispatchEvent(new Event("offline")));
+    assert.equal(await page.getByRole("button", { name: "Send notes back" }).isDisabled(), true);
+  } finally {
+    await done();
+  }
+});
+
+// Intent: A118, A158 - Code at 880 px and in light mode keeps the Inbox's side-by-side list and detail and passes contrast.
+test("Code at 880 px light mode: files and diff side by side, no overflow, no accessibility violations", async () => {
+  const { s, done } = await scripted();
+  try {
+    const page = await open(s.url, { size: "narrow", scheme: "light", hash: "#code/1" });
+    await page.waitForSelector(".diff .dl");
+    const [l, d] = [await page.locator(".list").boundingBox(), await page.locator(".detail").boundingBox()];
+    assert.ok(l!.x + l!.width <= d!.x && Math.abs(l!.y - d!.y) < 2);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.getByRole("button", { name: /Added line 1: 1/ }).click();
+    await page.locator("#cnote").fill("x");
+    await page.getByRole("button", { name: "Add note" }).click();
+    assert.deepEqual(await violations(page), []);
+    await shot(page, "code-880-light");
+  } finally {
+    await done();
+  }
 });
