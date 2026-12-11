@@ -17,7 +17,7 @@ const put = (cwd: string, name: string, body: string) => (mkdirSync(join(cwd, na
 
 interface Call { role?: string; goal: string; cwd: string; sawBuilderFile: boolean }
 
-async function careful(files: Record<string, string>, reviews: string[], opts: { reviewAgent?: Agent; build?: (c: AgentCtx, n: number) => void } = {}) {
+async function careful(files: Record<string, string>, reviews: string[], opts: { reviewAgent?: Agent; build?: (c: AgentCtx, n: number) => string | void } = {}) {
   const fx = fixtureRepo([], files);
   const store = new Store(join(fx.dir, ".muster", "muster.db"));
   const id = store.createRun("claude", 1, await currentCommit(fx.dir), ["careful: add a and b"]);
@@ -27,9 +27,9 @@ async function careful(files: Record<string, string>, reviews: string[], opts: {
   const builder: Agent = async (c) => {
     calls.push({ role: c.role, goal: c.goal, cwd: c.cwd, sawBuilderFile: existsSync(join(c.cwd, "a.txt")) });
     if (c.role === "review") return { summary: reviews[reviewN++] ?? "Verdict: pass", ...usage };
-    opts.build ? opts.build(c, builds) : put(c.cwd, builds === 0 ? "a.txt" : "b.txt", "x");
+    const said = opts.build ? opts.build(c, builds) : put(c.cwd, builds === 0 ? "a.txt" : "b.txt", "x");
     builds++;
-    return { summary: REPORT, ...usage };
+    return { summary: typeof said === "string" ? said : REPORT, ...usage };
   };
   const agents = { other: opts.reviewAgent ?? builder, codex: opts.reviewAgent ?? builder };
   await runFleet({ store, runId: id, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: builder, agents });
@@ -162,10 +162,10 @@ test("a Junior that disputes every finding and changes nothing leaves the task w
 
 test("the fix round's report reaches the next review", async () => {
   const r = await careful({ "muster.json": GATE }, ["Verdict: changes\n- [auto-fix] a.txt: needs b"], {
-    build: (c, n) => put(c.cwd, n === 0 ? "a.txt" : "b.txt", "x"),
+    build: (c, n) => (put(c.cwd, n === 0 ? "a.txt" : "b.txt", "x"), n === 0 ? REPORT : "Title: fix: add the b file\n## Intent\ni"),
   });
   const second = r.calls.filter((c) => c.role === "review")[2];
-  assert.match(second.goal, /--- The Junior's report ---\nTitle: feat: add it/);
+  assert.match(second.goal, /--- The Junior's report ---\nTitle: fix: add the b file/);
 });
 
 test("roles apply to Careful tasks only: a default task builds with the run's agent even when muster.json names a Junior", async () => {
