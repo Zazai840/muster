@@ -92,7 +92,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       // Codex reads AGENTS.md itself; the Claude SDK and Gemini read neither AGENTS.md nor CLAUDE.md.
       const agentsMd = await fileAtCommit(repo, run.base, "AGENTS.md");
       const claudeMd = await fileAtCommit(repo, run.base, "CLAUDE.md");
-      const rules = (run.agent === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
+      const rulesFor = (agentName: string) => (agentName === "codex" ? (agentsMd ? null : claudeMd) : (agentsMd ?? claudeMd)) ?? undefined;
+      const rules = rulesFor(run.agent);
       const bar = BAR[t.level];
       const roleAgent = (r: Role): Agent => {
         const name = cfg.roles?.[r];
@@ -143,7 +144,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       if (t.level === "careful" && committed) {
         const sp = space;
         ({ review, gate } = await carefulReview({
-          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, space: sp, provider,
+          taskId: t.id, brief: t.goal, level: t.level, base: run.base, report: res.summary, rules: (r) => rulesFor(cfg.roles?.[r] ?? run.agent), space: sp, provider,
           build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
           commit: (m) => sp.commit(branch, m),

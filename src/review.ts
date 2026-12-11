@@ -16,7 +16,7 @@ export type ReviewEvent =
   | { t: "review"; commit: string; kind: "pass" | "auto-fix" | "invalid"; ask: number }
   | { t: "fixed"; commit: string }
   | { t: "nofix" }
-  | { t: "proof"; commit: string; result: "pass" | "fail" | "no-gate" };
+  | { t: "proof"; commit: string; result: "pass" | "fail"; ask: number };
 
 export const MAX_FIXES = 3;
 
@@ -41,6 +41,7 @@ export function step(s: ReviewState, e: ReviewEvent): ReviewState {
       return { ...s, phase: "failed" };
     case "proof":
       if (s.phase !== "proving" || e.commit !== s.head || s.reviewed !== s.head) throw bad();
-      return { ...s, phase: e.result === "pass" ? "passed" : e.result === "no-gate" ? "needs-you" : "failed" };
+      // A failed or missing proof, or a question raised while reading it, waits for the person; it is not a failure of the review.
+      return { ...s, askOpen: s.askOpen + e.ask, phase: e.result === "pass" && !e.ask ? "passed" : "needs-you" };
   }
 }

@@ -20,6 +20,8 @@ const text = (name: string) => readFileSync(join(processDir, `${name}.md`), "utf
 
 const REPORT_HEADINGS = ["Intent", "What changed", "Verified", "Risk", "Not done"] as const;
 
+export const rulesBlock = (rules?: string) => (rules ? `\n\n--- Repository rules (these win where they differ from the process above) ---\n${rules}` : "");
+
 const reportFormat = (level: Level) =>
   `${level === "quick" ? "A report is welcome" : "A report is required"}. Finish your last message with this, and nothing after it:
 Title: <type>(<scope>): <summary>   (type is feat, fix, chore, test, refactor, docs or perf; scope optional)
@@ -42,7 +44,7 @@ export function buildPrompt(i: PromptInput): string {
   const parts = [i.brief, `--- Muster process ---\n${text(i.level)}`];
   if (i.heldOut) parts.push(HELD_OUT_NOTE(BAR[i.level]));
   parts.push(reportFormat(i.level));
-  if (i.rules) parts.push(`--- Repository rules (these win where they differ from the process above) ---\n${i.rules}`);
+  if (i.rules) parts.push(rulesBlock(i.rules).trim());
   if (i.feedback)
     parts.push(
       `--- Feedback ---\nThe held-out tests pass at ${Math.round(i.feedback.rate * 100)}%; the bar is ${Math.round(BAR[i.level] * 100)}%. Re-read the brief, find what your work misses, and fix it.`,
@@ -97,16 +99,16 @@ const ROLE_TEXT: Record<Role, string> = {
     "You are the Principal. You review the Junior's work against the brief, and you review the Senior's findings, which are numbered below. For a finding that is wrong or not worth acting on, write `- [reject N] <why>` with its number.",
 };
 
-export const buildReviewPrompt = (brief: string, role: Role, diff: string, report: string, seniorFindings: string[] = []) =>
+export const buildReviewPrompt = (brief: string, role: Role, diff: string, report: string, seniorFindings: string[] = [], rules?: string) =>
   `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT[role]}\n${text("reviewer")}\n\n--- The Junior's report ---\n${report || "(none)"}` +
   (role === "principal" ? `\n\n--- The Senior's findings ---\n${seniorFindings.map((f, n) => `${n + 1}. ${f}`).join("\n") || "(none)"}` : "") +
-  `\n\n--- The difference to review ---\n${clip(diff, DIFF_CAP)}`;
+  `\n\n--- The difference to review ---\n${clip(diff, DIFF_CAP)}${rulesBlock(rules)}`;
 
-export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; state: string; exit?: number | null; tail?: string }) =>
-  `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT.principal}\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}`;
+export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; state: string; exit?: number | null; tail?: string }, rules?: string) =>
+  `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT.principal}\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}${rulesBlock(rules)}`;
 
-export const buildFixPrompt = (brief: string, level: Level, findings: string[]) =>
-  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\nFinish with the same report as before.`;
+export const buildFixPrompt = (brief: string, level: Level, findings: string[], rules?: string) =>
+  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}${rulesBlock(rules)}`;
 
 export interface ReviewRead {
   kind: "pass" | "auto-fix" | "invalid";

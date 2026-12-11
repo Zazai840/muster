@@ -86,7 +86,8 @@ test("findings that never clear fail the task after three fixes", async () => {
 
 test("a failed gate or no gate never passes; a reviewer that edits a file or gives no verdict fails the review", async () => {
   const failedGate = await careful({ "muster.json": '{"gate":"exit 1"}' }, []);
-  assert.equal(failedGate.task.status, "failed");
+  assert.equal(failedGate.task.status, "needs-you");
+  assert.match(failedGate.facts.review!.reason!, /gate failed/);
   assert.equal(failedGate.calls.filter((c) => c.role === "review").length, 2, "a failed gate needs no proof read");
   const noGate = await careful({}, []);
   assert.equal(noGate.task.status, "needs-you");
@@ -106,8 +107,8 @@ test("muster.json names the agent for a role; a Principal proof read that says c
   const other: Agent = async (c) => (seen.push(c.role!), { summary: seen.length === 1 ? "Verdict: pass" : "Verdict: changes\n- [auto-fix] proof: empty", ...usage });
   const r = await careful({ "muster.json": '{"gate":"true","roles":{"principal":"other"}}' }, [], { reviewAgent: other });
   assert.deepEqual(seen, ["review", "review"]);
-  assert.equal(r.task.status, "failed");
-  assert.match(r.task.error!, /did not accept the gate run/);
+  assert.equal(r.task.status, "needs-you");
+  assert.match(r.facts.review!.reason!, /did not accept the gate run/);
 });
 
 test("a careful task that changes nothing is not passed", async () => {
@@ -132,4 +133,18 @@ test("the Junior is told who reviewed it and may dispute a finding in its report
   assert.match(fix.goal, /The Senior and the Principal reviewed your work/);
   assert.match(fix.goal, /a\.txt: add b\.txt too/);
   assert.match(fix.goal, /You are the Junior.*under Not done/);
+});
+
+test("a question raised while reading the proof is kept and the task waits for the person, never done", async () => {
+  const r = await careful({ "muster.json": GATE }, ["Verdict: pass", "Verdict: pass", "Verdict: pass\n- [ask-you] ship it without the migration?"]);
+  assert.equal(r.task.status, "needs-you");
+  assert.deepEqual(r.facts.review!.askYou, ["ship it without the migration?"]);
+});
+
+test("every role's prompt carries the repository rules for its own agent, and the fix prompt asks for no report", async () => {
+  const r = await careful({ "muster.json": GATE, "AGENTS.md": "RULE: tabs only" }, ["Verdict: changes\n- [auto-fix] a.txt: fix it"]);
+  const prompts = r.calls.map((c) => [c.role, c.goal] as const);
+  assert.equal(prompts.length, 7);
+  assert.ok(prompts.every(([, g]) => /RULE: tabs only/.test(g)), "builder, Senior, Principal, fix and proof prompts");
+  assert.doesNotMatch(r.calls.filter((c) => c.role === "code")[1].goal, /same report/);
 });

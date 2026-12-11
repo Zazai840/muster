@@ -12,7 +12,7 @@ const EVENTS: ReviewEvent[] = [
   ),
   ...COMMITS.map((commit): ReviewEvent => ({ t: "fixed", commit })),
   { t: "nofix" },
-  ...COMMITS.flatMap((commit) => (["pass", "fail", "no-gate"] as const).map((result): ReviewEvent => ({ t: "proof", commit, result }))),
+  ...COMMITS.flatMap((commit) => (["pass", "fail"] as const).flatMap((result) => [0, 1].map((ask): ReviewEvent => ({ t: "proof", commit, result, ask })))),
 ];
 
 /** From the event trace alone: did a passing review cover the final commit, with no question left and a passing proof after it? */
@@ -24,7 +24,7 @@ function coveredByTrace(trace: ReviewEvent[]): boolean {
   for (const e of trace) {
     if (e.t === "fixed") (head = e.commit), (reviewedHead = false), (proved = false);
     if (e.t === "review") asks += e.ask, (reviewedHead = e.kind === "pass" && e.commit === head);
-    if (e.t === "proof") proved = e.result === "pass" && reviewedHead && e.commit === head;
+    if (e.t === "proof") asks += e.ask, proved = e.result === "pass" && reviewedHead && e.commit === head;
   }
   return proved && asks === 0;
 }
@@ -70,7 +70,13 @@ test("a fix is reviewed on its own commit: a review of the old commit is refused
 test("a review that passes with an ask-you finding waits for the person and never reaches proof", () => {
   const s = step(startReview("c0"), { t: "review", commit: "c0", kind: "pass", ask: 1 });
   assert.equal(s.phase, "needs-you");
-  assert.throws(() => step(s, { t: "proof", commit: "c0", result: "pass" }));
+  assert.throws(() => step(s, { t: "proof", commit: "c0", result: "pass", ask: 0 }));
+});
+
+test("a failed proof, or a question raised reading it, waits for the person instead of passing", () => {
+  const proving = step(startReview("c0"), { t: "review", commit: "c0", kind: "pass", ask: 0 });
+  assert.equal(step(proving, { t: "proof", commit: "c0", result: "fail", ask: 0 }).phase, "needs-you");
+  assert.equal(step(proving, { t: "proof", commit: "c0", result: "pass", ask: 1 }).phase, "needs-you");
 });
 
 test("a reviewer's last message is read for its verdict and findings; no verdict is never a pass", () => {

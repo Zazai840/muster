@@ -19,6 +19,8 @@ export interface CarefulInput {
   level: Level;
   base: string;
   report: string;
+  /** The repository's rules for the agent that plays `role`, when it does not read them itself. */
+  rules(role: Role): string | undefined;
   space: Space;
   provider: SpaceProvider;
   /** The builder, in its own space. */
@@ -39,7 +41,7 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
   let reason: string | undefined;
 
   /** Runs the reviewer on `commit` in a space made from it; a reviewer that changes a file voids its own verdict. */
-  async function ask(role: Role, prompt: string, commit: string) {
+  async function consult(role: Role, prompt: string, commit: string) {
     const rs = await i.provider.create(i.taskId, commit, `-review${++n}`);
     try {
       const r = await i.review(role, prompt, rs);
@@ -52,11 +54,11 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
   /** Senior first; the Principal then reads the diff and the Senior's findings and may reject some. Either failing to give a verdict fails the review. */
   async function panel(commit: string, diff: string): Promise<ReviewRead> {
     const invalid: ReviewRead = { kind: "invalid", autoFix: [], askYou: [], rejects: [] };
-    const sOut = await ask("senior", buildReviewPrompt(i.brief, "senior", diff, i.report), commit);
+    const sOut = await consult("senior", buildReviewPrompt(i.brief, "senior", diff, i.report, [], i.rules("senior")), commit);
     const sen = sOut === null ? invalid : parseReview(sOut);
     if (sen.kind === "invalid") return invalid;
     const items = [...sen.autoFix.map((t) => ({ t, auto: true })), ...sen.askYou.map((t) => ({ t, auto: false }))];
-    const pOut = await ask("principal", buildReviewPrompt(i.brief, "principal", diff, i.report, items.map((x) => x.t)), commit);
+    const pOut = await consult("principal", buildReviewPrompt(i.brief, "principal", diff, i.report, items.map((x) => x.t), i.rules("principal")), commit);
     const pri = pOut === null ? invalid : parseReview(pOut);
     if (pri.kind === "invalid") return invalid;
     const kept = items.filter((_, n) => !pri.rejects.includes(n + 1));
@@ -75,7 +77,7 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
       s = step(s, { t: "review", commit: s.head, kind: read.kind, ask: read.askYou.length });
       if (s.phase === "failed" && read.kind === "auto-fix") reason = `review still had findings after ${s.fixes} fixes`;
     } else {
-      await i.build(buildFixPrompt(i.brief, i.level, findings));
+      await i.build(buildFixPrompt(i.brief, i.level, findings, i.rules("junior")));
       const changed = await i.commit(`fix: address review findings (round ${s.fixes + 1})`);
       s = changed ? step(s, { t: "fixed", commit: await i.space.head() }) : step(s, { t: "nofix" });
       if (!changed) reason = "the builder changed nothing for the findings";
@@ -85,14 +87,18 @@ export async function carefulReview(i: CarefulInput): Promise<{ review: ReviewFa
   // One run on the final commit, after the code review, however the review ended; a review that did not pass proves nothing.
   const gate = await i.gate();
   if (s.phase === "proving") {
-    let result: "pass" | "fail" | "no-gate" = "no-gate";
-    if (gate.state === "failed") (result = "fail"), (reason = "the gate failed on the final commit");
-    else if (gate.state === "passed") {
-      const out = await ask("principal", buildProofReviewPrompt(i.brief, gate), s.head);
-      result = out !== null && parseReview(out).kind === "pass" ? "pass" : "fail";
-      if (result === "fail") reason = "the reviewer did not accept the gate run as proof";
-    } else reason = "no gate is configured, so there is nothing to run as proof";
-    s = step(s, { t: "proof", commit: s.head, result });
+    let result: "pass" | "fail" = "fail";
+    let ask = 0;
+    if (gate.state === "passed") {
+      const out = await consult("principal", buildProofReviewPrompt(i.brief, gate, i.rules("principal")), s.head);
+      const read = out === null ? null : parseReview(out);
+      ask = read?.askYou.length ?? 0;
+      askYou.push(...(read?.askYou ?? []));
+      result = read?.kind === "pass" ? "pass" : "fail";
+      if (ask) reason = "the proof read raised questions only you can settle";
+      else if (result === "fail") reason = "the reviewer did not accept the gate run as proof";
+    } else reason = gate.state === "failed" ? "the gate failed on the final commit" : "no gate is configured, so there is nothing to run as proof";
+    s = step(s, { t: "proof", commit: s.head, result, ask });
   } else if (s.phase === "needs-you") reason ??= "the reviewer raised questions only you can settle";
   return { review: { state: s.phase as ReviewFact["state"], commit: s.head, fixes: s.fixes, askYou, reason }, gate };
 }
