@@ -1,12 +1,12 @@
 import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { deleteBranch, type SandboxProvider } from "./sandbox.ts";
+import { deleteBranch, type SpaceProvider } from "./space.ts";
 
 export interface FleetOptions {
   store: Store;
   runId: number;
-  provider: SandboxProvider;
+  provider: SpaceProvider;
   agent?: Agent;
   repo: string;
 }
@@ -50,19 +50,19 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     controllers.set(t.id, ac);
     const branch = branchFor(t);
     store.event(t.id, "started", { attempt: t.attempt });
-    let sandbox;
+    let space;
     let res: AgentResult | undefined;
     try {
       await deleteBranch(repo, branch);
-      sandbox = await provider.create(t.id, run.base);
+      space = await provider.create(t.id, run.base);
       res = await agent({
         goal: t.goal,
-        cwd: sandbox.path,
+        cwd: space.path,
         signal: ac.signal,
-        isolated: sandbox.isolated,
+        isolated: space.isolated,
         onPid: (pid) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) }),
       });
-      const committed = await sandbox.commit(branch, `muster: ${t.goal.slice(0, 60)}`);
+      const committed = await space.commit(branch, `muster: ${t.goal.slice(0, 60)}`);
       store.update(t.id, {
         status: "done",
         branch: committed ? branch : null,
@@ -91,7 +91,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       store.event(t.id, killed ? "killed" : "failed", killed ? undefined : { error: String((e as Error).message) });
     } finally {
       controllers.delete(t.id);
-      await sandbox?.destroy().catch(() => {});
+      await space?.destroy().catch(() => {});
     }
   }
 

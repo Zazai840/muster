@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/db.ts";
 import { AgentError } from "../src/agents.ts";
-import { LocalProvider, currentCommit } from "../src/sandbox.ts";
+import { LocalProvider, currentCommit } from "../src/space.ts";
 import { recover, runFleet } from "../src/fleet.ts";
 import { procStart } from "../src/proc.ts";
 import { spawn } from "node:child_process";

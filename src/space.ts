@@ -6,7 +6,7 @@ import { mkdirSync, rmSync } from "node:fs";
 const sh = promisify(execFile);
 
 /** What an agent gets: a directory holding a copy of the repo at the run's base commit. */
-export interface Sandbox {
+export interface Space {
   path: string;
   /** True when the agent cannot reach the engineer's machine; gates permissive agent modes. */
   isolated: boolean;
@@ -15,15 +15,15 @@ export interface Sandbox {
   destroy(): Promise<void>;
 }
 
-export interface SandboxProvider {
-  create(taskId: number, base: string): Promise<Sandbox>;
+export interface SpaceProvider {
+  create(taskId: number, base: string): Promise<Space>;
 }
 
 const git = (cwd: string, ...args: string[]) =>
   sh("git", ["-c", "user.name=muster", "-c", "user.email=muster@localhost", ...args], { cwd });
 
-/** git worktrees inside `<repo>/.muster/sandboxes`. Not isolated: the agent runs as the engineer. */
-export class LocalProvider implements SandboxProvider {
+/** git worktrees inside `<repo>/.muster/spaces`. Not isolated: the agent runs as the engineer. */
+export class LocalProvider implements SpaceProvider {
   private lock: Promise<unknown> = Promise.resolve();
 
   private repo: string;
@@ -38,9 +38,9 @@ export class LocalProvider implements SandboxProvider {
     return next;
   }
 
-  async create(taskId: number, base: string): Promise<Sandbox> {
-    const path = join(this.repo, ".muster", "sandboxes", `t${taskId}`);
-    mkdirSync(join(this.repo, ".muster", "sandboxes"), { recursive: true });
+  async create(taskId: number, base: string): Promise<Space> {
+    const path = join(this.repo, ".muster", "spaces", `t${taskId}`);
+    mkdirSync(join(this.repo, ".muster", "spaces"), { recursive: true });
     await this.serial(async () => {
       await removeWorktree(this.repo, path);
       await git(this.repo, "worktree", "add", "--detach", path, base);

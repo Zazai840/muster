@@ -6,7 +6,7 @@ export interface AgentCtx {
   goal: string;
   cwd: string;
   signal: AbortSignal;
-  /** True when the sandbox keeps the agent away from the engineer's machine. */
+  /** True when the space keeps the agent away from the engineer's machine. */
   isolated: boolean;
   onPid(pid: number): void;
 }
@@ -61,7 +61,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       queryFn ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ClaudeQuery);
     const abortController = new AbortController();
     signal.addEventListener("abort", () => abortController.abort(), { once: true });
-    // Outside an isolated sandbox the agent may edit files but not run arbitrary commands unprompted.
+    // Outside an isolated space the agent may edit files but not run arbitrary commands unprompted.
     const base = isolated
       ? { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true }
       : { permissionMode: "acceptEdits" };

@@ -3,7 +3,7 @@ import { readFileSync, appendFileSync, existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { Store, type Task } from "./db.ts";
 import { AGENTS } from "./agents.ts";
-import { LocalProvider, currentCommit } from "./sandbox.ts";
+import { LocalProvider, currentCommit } from "./space.ts";
 import { killTask, recover, runFleet } from "./fleet.ts";
 
 const USAGE = `usage:

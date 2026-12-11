@@ -1,6 +1,6 @@
 # Muster
 
-Runs one coding agent per task, each in its own sandbox, and tracks the whole fleet in SQLite.
+Runs one coding agent per task, each in its own space, and tracks the whole fleet in SQLite.
 
 ```
 muster run goals.txt --agent claude --concurrency 8   # one goal per line; # starts a comment
@@ -26,12 +26,12 @@ Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) an
 Cost shows `unknown`, never `$0`, when an agent reports no price. Override CLI paths with
 `MUSTER_CODEX_BIN` and `MUSTER_GEMINI_BIN`.
 
-## Sandboxes
+## Spaces
 
-`SandboxProvider` (`src/sandbox.ts`) is the seam. Only the local provider exists: git worktrees under
-`.muster/sandboxes`. It is **not isolated**; the agent runs as you, so Claude runs in `acceptEdits`
+`SpaceProvider` (`src/space.ts`) is the seam. Only the local provider exists: git worktrees under
+`.muster/spaces`. It is **not isolated**; the agent runs as you, so Claude runs in `acceptEdits`
 and Gemini in `auto_edit` mode there, and they are only given full permissions on an isolated
-provider. Codex always runs with `--full-auto` (its own workspace sandbox is its only limit) and
+provider. Codex always runs with `--full-auto` (Codex's own sandbox is its only limit) and
 takes the goal after `--`. A cloud provider is not built yet; development stays free on the local one.
 
 ## Crash recovery
