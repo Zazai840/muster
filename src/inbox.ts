@@ -42,7 +42,7 @@ function flagFor(t: Task, f: Facts): string | undefined {
 
 /** The text under one heading of the agent's report, or "". */
 function section(report: string, heading: string): string {
-  const m = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?${heading}(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$([\\s\\S]*?)(?=^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:Intent|What changed|Verified|Risk|Not done)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$|(?![\\s\\S]))`, "im").exec(report);
+  const m = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?${heading}(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$([\\s\\S]*?)(?=^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:Intent|What changed|Before|Verified|Risk|Not done)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$|(?![\\s\\S]))`, "im").exec(report);
   return m?.[1].trim() ?? "";
 }
 
@@ -55,7 +55,7 @@ function itemFor(t: Task): Item | null {
   const r = t.result ?? "";
   const parts: string[] = [];
   if (flag) parts.push(flag);
-  for (const [head, from] of [["Why", "Intent"], ["What changed", "What changed"], ["After", "Verified"]] as const) {
+  for (const [head, from] of [["Why", "Intent"], ["What changed", "What changed"], ["Before", "Before"], ["After", "Verified"]] as const) {
     parts.push(`## ${head}\n${(from === "Intent" ? section(r, from) || t.goal : section(r, from)) || ""}`.trimEnd());
   }
   parts.push(proof);

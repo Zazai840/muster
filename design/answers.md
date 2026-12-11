@@ -945,3 +945,73 @@ shown: read it as "what here is you": keep the colours and feel; the colours and
 picked: I read the question as "what here is you": the colours and feel are right; keep them
 refines: A146 (the colours and feel are what is most the person's own)
 where: card muster-interview-round-13b
+
+## A152 · desktop build · 2026-12-11
+asked: Which desktop shell draws the window?
+picked: Electron: same look everywhere, bigger app
+where: card muster-desktop-plan
+
+## A153 · desktop build · 2026-12-11
+asked: Where agents' questions appear
+picked: In the Inbox: one place to clear, but you go there to answer (refines: A47)
+where: card muster-desktop-plan
+
+## A154 · desktop build · 2026-12-11
+asked: Add project: one sheet or three steps?
+picked: One sheet: fewest clicks toward the 2-minute first run, no room to explain
+where: card muster-desktop-plan
+
+## A155 · desktop build · 2026-12-11
+asked: Where a merge-conflict fix shows
+picked: Team only: the Inbox shows only what needs you, the fix is out of sight (refines: A41)
+where: card muster-desktop-plan
+
+## A156 · desktop build · 2026-12-11
+asked: How big is a big mission?
+picked: More than 10 jobs (answers: A145)
+where: card muster-desktop-plan
+
+## A157 · desktop build · 2026-12-11
+asked: Where Settings opens from
+picked: Sidebar foot: always visible, one more sidebar item
+where: card muster-desktop-open-design
+
+## A158 · desktop build · 2026-12-11
+asked: Light-mode glass, panel and selected-row fills
+picked: Solid surface-light panel, faint dark glass: glass .05, edge .35; selected .10. Hover .09 and pressed .12 are the builder's own steps
+where: card muster-desktop-open-design
+
+## A159 · desktop build · 2026-12-11
+asked: Notification sound
+picked: A short low tick bundled with Muster: quietest, easy to miss (answers: A110)
+where: card muster-desktop-open-design
+
+## A160 · desktop build · 2026-12-11
+asked: Inbox, no results
+picked: Same words as done: "Nothing needs you. Start a mission?"
+where: card muster-desktop-open-design
+
+## A161 · desktop build · 2026-12-11
+asked: Team, no results (a filter matches no agent)
+picked: Keep the table header and show an empty body, no words
+where: card muster-desktop-open-design
+
+## A162 · desktop build · 2026-12-11
+asked: Team, first use
+picked: Soft glass shapes and "No agents yet. Start a mission?"
+where: card muster-desktop-open-design
+
+## A163 · desktop build · 2026-12-11
+asked: Team, partial (cost or time not known yet)
+picked: Show a skeleton bar in that cell until it arrives
+where: card muster-desktop-open-design
+
+## A164 · desktop build · 2026-12-11
+asked: Team, done (every agent finished)
+picked: Replace the table with the Inbox's done words: "Nothing needs you. Start a mission?"
+where: card muster-desktop-open-design
+
+## A165 · desktop build · 2026-12-11
+asked: Settings, first use and partial (subscriptions)
+picked: List only connected ones, with one Add subscription button. Settings has no search, so no results is not built
+where: card muster-desktop-open-design

@@ -24,6 +24,13 @@ colors:
   glass-hover: "rgba(255,255,255,.24)" # [A90]
   glass-pressed: "rgba(255,255,255,.10)" # [A90]
   glass-edge: "rgba(255,255,255,.4)" # [A90]
+  panel-fill-light: "#F7F7FA" # [A158]
+  panel-edge-light: "rgba(0,0,0,.14)" # [A158]
+  row-selected-light: "rgba(0,0,0,.10)" # [A158]
+  glass-fill-light: "rgba(0,0,0,.05)" # [A158]
+  glass-hover-light: "rgba(0,0,0,.09)" # [A158]
+  glass-pressed-light: "rgba(0,0,0,.12)" # [A158]
+  glass-edge-light: "rgba(0,0,0,.35)" # [A158]
   focus: "#0A84FF" # [A103]
 typography:
   body:
@@ -93,6 +100,7 @@ components:
 - {colors.primary} marks one action only: the main button's edge; light mode uses {colors.primary-light}. [A83, A85, A93]
 - Success, warning and danger use {colors.success}, {colors.warning} and {colors.danger}; light mode uses their -light values. [A82, A85]
 - Keyboard focus is a {size.focus-ring} ring in {colors.focus}. [A103]
+- Light mode panels are the solid {colors.panel-fill-light}; buttons are a faint dark glass, {colors.glass-fill-light} with a {colors.glass-edge-light} edge. The success glow and the empty-state circles turn dark in light mode, since white would not show. [A158]
 
 ## Typography
 - Mac uses SF Pro; Windows and Linux use the system's own font, through the {typography.body} family stack. [A106]
@@ -102,7 +110,7 @@ components:
 - Keep the layout: the person would miss it if it went. [A147]
 - A left sidebar, as in Linear, moves between Inbox, Proposals, Team, Spaces, Code and Planner. [A34, A64, A91]
 - Sidebar items carry icons with labels; the sidebar can collapse to icons only. [A108]
-- The sidebar shows a Merged today count. [A144]
+- The sidebar shows a Merged today count. Settings is the last item of the sidebar, below it. [A144, A157]
 - The ask bar sits on every screen. [A34]
 - Inbox and Spaces use a list on the left and the full item on the right. [A8, A121]
 - Team is a full-width table. [A121]
@@ -127,7 +135,7 @@ components:
 - A wait over 3 seconds shows a progress bar with time left. [A101]
 - Starting a space shows its steps, with a bar and time left above them. [A105]
 - Under reduced motion, every movement is a cut. [A102]
-- Sound plays only with notifications: a question, a proposal, a flag, a stuck agent. [A110]
+- Sound plays only with notifications: a question, a proposal, a flag, a stuck agent. The sound is a short low tick. [A110, A159]
 
 ## Icons and Imagery
 - Icons are regular outline, {size.icon-stroke} stroke, round caps and joins. [A107]
@@ -145,10 +153,7 @@ components:
 - Don't ping: notify only for the four events. [A47, A55]
 
 ## Open
-- Where Settings opens from
 - The layout of Proposals and Code
 - The text-on-accent colours: no filled accent remains since all buttons became glass
-- Glass, panel and selected-row fills in light mode
 - A product whose look the person dislikes
 - The logo
-- Which sound plays with a notification
