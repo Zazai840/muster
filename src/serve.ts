@@ -2,11 +2,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join, extname } from "node:path";
-import { Store, musterHome, type Task } from "./db.ts";
+import { Store, activeMerge, musterHome, type Task } from "./db.ts";
 import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
 import { runFleet, type ProjectMap } from "./fleet.ts";
-import { LocalProvider } from "./space.ts";
+import { sharedProvider } from "./space.ts";
 import { sameProcess } from "./proc.ts";
 import type { Agent } from "./agents.ts";
 import type { Facts } from "./checks.ts";
@@ -101,7 +101,7 @@ export function snapshot(store: Store, settings: Settings) {
   const ready = new Set(box.ready.map((i) => i.id));
   const stateOf = (t: Task) =>
     t.verdict === "merged" ? "Merged" : t.verdict === "dropped" ? "Dropped" : t.verdict === "sent-back" ? "Sent back"
-    : t.merging === "fixing" ? "Fixing a conflict" : t.merging === "reviewing" ? "Reviewing the fix"
+    : activeMerge(t) === "fixing" ? "Fixing a conflict" : activeMerge(t) === "reviewing" ? "Reviewing the fix"
     : flagged.has(t.id) || t.status === "needs-you" ? "Waits on you"
     : ready.has(t.id) ? "Ready"
     : ({ pending: "Queued", running: "Running", failed: "Failed", killed: "Stopped", done: "Done" } as Record<string, string>)[t.status];
@@ -182,7 +182,6 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     return r;
   };
 
-  o.store.clearMerging();
   const fixer = conflictFixer(o.store, { agents: o.agents });
   // A sent-back result is a new job; this service runs it unless another process is already running that run.
   const driving = new Set<number>();
@@ -192,7 +191,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     const projects: ProjectMap = {};
     for (const t of o.store.tasks(runId)) if (t.project) projects[t.project] = { repo: repoFor(t), spaces: o.store.project(t.project)?.spaces ?? run.concurrency, warm: !!o.store.project(t.project) };
     driving.add(runId);
-    runFleet({ store: o.store, runId, provider: new LocalProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
+    runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
       .catch(() => {})
       .finally(() => driving.delete(runId));
   };

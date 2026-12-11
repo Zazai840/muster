@@ -122,3 +122,17 @@ test("claude reports its session, resumes one when asked, and starts fresh when 
   assert.equal((await agent({ ...ctx("/w"), resume: "gone" })).summary, "done");
   assert.deepEqual(seen, [undefined, "s1", "gone", undefined]);
 });
+
+// Intent: review finding - only a missing session earns a fresh start; any other failure may have spent money on real work and must surface once.
+test("a resumed claude run that fails for another reason is not run again, and a fresh start adds what the first try spent", async () => {
+  let calls = 0;
+  const failing = claudeAgent(async function* () { calls++; yield { type: "result", subtype: "error_max_turns", total_cost_usd: 0.5 }; });
+  await assert.rejects(failing({ ...ctx("/w"), resume: "s1" }), (e) => e instanceof AgentError && e.usage.costUsd === 0.5);
+  assert.equal(calls, 1);
+  let n = 0;
+  const lost = claudeAgent(async function* () {
+    if (n++ === 0) throw new AgentError("No conversation found with session ID s1", { costUsd: 0.25 });
+    yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0.5 };
+  });
+  assert.equal((await lost({ ...ctx("/w"), resume: "s1" })).costUsd, 0.75);
+});

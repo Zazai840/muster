@@ -1,7 +1,7 @@
 import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { LocalProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
+import { sharedProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
@@ -63,7 +63,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
   const projects = o.projects ?? {};
   const place = (t: Task) => (t.project === null ? { repo: o.repo, spaces: run.concurrency, warm: false } : projects[t.project]);
   const providers = new Map<string, SpaceProvider>([[o.repo, o.provider]]);
-  const providerFor = (repo: string) => providers.get(repo) ?? providers.set(repo, new LocalProvider(repo)).get(repo)!;
+  const providerFor = (repo: string) => providers.get(repo) ?? providers.set(repo, sharedProvider(repo)).get(repo)!;
   store.setRunPid(runId, process.pid);
   // A task naming a project that is no longer registered can never start; say so instead of waiting on it.
   for (const t of store.tasks(runId)) {

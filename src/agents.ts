@@ -130,8 +130,12 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
     try {
       return await run(resume);
     } catch (e) {
-      if (signal.aborted) throw e;
-      return run();
+      // Any other failure may have spent money on real work; only a missing session is worth a fresh start.
+      if (signal.aborted || !/no conversation found|session.*not found/i.test((e as Error).message)) throw e;
+      const spent = e instanceof AgentError ? e.usage : {};
+      const r = await run();
+      const add = (a: number | null | undefined, b: number | null) => (a == null ? b : b === null ? a : a + b);
+      return { ...r, costUsd: add(spent.costUsd, r.costUsd), inputTokens: add(spent.inputTokens, r.inputTokens), outputTokens: add(spent.outputTokens, r.outputTokens) };
     }
   };
 }

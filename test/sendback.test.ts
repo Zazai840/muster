@@ -76,6 +76,28 @@ test("a senior review that disagrees merges nothing and returns the result flagg
   store.close();
 });
 
+// Intent: review finding - a review that says "changes" with only reject lines is not agreement, and the fix lands under the result's own title.
+test("a changes verdict with only reject lines does not land the fix", async () => {
+  const { fx, store, fixer } = await setup("Verdict: changes\n- [reject 1] not needed");
+  conflictOnMain(fx);
+  const before = fx.git("rev-parse", "HEAD");
+  assert.equal((await approve(store, fx.dir, 1, fixer)).ok, false);
+  assert.equal(fx.git("rev-parse", "HEAD"), before);
+  store.close();
+});
+
+test("a landed fix carries the result's report title, like a clean merge, and a fix whose process died stops hiding the result", async () => {
+  const { fx, store, fixer } = await setup();
+  conflictOnMain(fx);
+  assert.deepEqual(await approve(store, fx.dir, 1, fixer), { ok: true });
+  assert.equal(fx.git("log", "-1", "--format=%s").trim(), "feat: first");
+  store.update(1, { verdict: null, merging: "fixing|99999|never-started" });
+  assert.equal(inbox(store, 1).ready.length, 1, "a dead owner does not hide the result");
+  store.setMerging(1, "fixing");
+  assert.equal(inbox(store, 1).ready.length, 0, "a live owner does");
+  store.close();
+});
+
 // Intent: A41 - a fix that still has conflict markers never reaches review or main.
 test("a fix that leaves conflict markers is refused before any review", async () => {
   const { fx, store, calls } = await setup();

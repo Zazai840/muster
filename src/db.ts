@@ -66,7 +66,7 @@ export interface Task {
   session: string | null;
   /** The result this task redoes after the person sent it back. */
   parent: number | null;
-  /** Set while a merge conflict is being fixed: "fixing" or "reviewing". The result is out of the Inbox until it ends. */
+  /** Set while a merge conflict is being fixed, as `phase|pid|started` of the process fixing it; read it with `activeMerge`. */
   merging: string | null;
   started_at: number | null;
   finished_at: number | null;
@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
+
+/** The phase a conflict fix is in, or null; a fix whose process has died counts as not running, so its result is not hidden for ever. */
+export function activeMerge(t: Pick<Task, "merging">): "fixing" | "reviewing" | null {
+  if (!t.merging) return null;
+  const [phase, pid, started] = t.merging.split("|");
+  return sameProcess(Number(pid), started || null) ? (phase as "fixing" | "reviewing") : null;
+}
 
 export class Store {
   db: DatabaseSync;
@@ -233,9 +240,9 @@ export class Store {
     return Number(r.lastInsertRowid);
   }
 
-  /** A service that died mid-fix leaves results hidden from the Inbox; its next start gives them back. */
-  clearMerging() {
-    this.db.exec("UPDATE tasks SET merging=NULL WHERE merging IS NOT NULL");
+  /** Marks a result as being fixed by this process; "fixing" or "reviewing". Null clears it. */
+  setMerging(id: number, phase: "fixing" | "reviewing" | null) {
+    this.update(id, { merging: phase && `${phase}|${process.pid}|${procStart(process.pid)}` });
   }
 
   /** True while a task of this run could still start. */

@@ -4,7 +4,7 @@
  *  2. A merge that needed a conflict fix lands only under that same approval and only after a review agreed with that exact fix.
  *  3. A fix the review did not agree with, or could not make, merges nothing and returns the result to the person.
  */
-export type Phase = "waiting" | "merging" | "fixing" | "reviewing" | "landing" | "merged" | "returned" | "sent-back";
+export type Phase = "waiting" | "merging" | "fixing" | "reviewing" | "landing" | "merged" | "returned";
 
 export interface MergeState {
   phase: Phase;
@@ -15,7 +15,6 @@ export interface MergeState {
 
 export type MergeEvent =
   | { t: "approve" }
-  | { t: "send-back" }
   | { t: "clean" }
   | { t: "conflict" }
   | { t: "fixed"; commit: string }
@@ -26,16 +25,13 @@ export type MergeEvent =
 
 export const waiting = (): MergeState => ({ phase: "waiting", approved: false, fix: null });
 
-/** Throws on a move the phase does not allow, so a driver bug cannot merge anything. */
+/** Throws on a move the phase does not allow. Callers take the step before the git effect it names, so an effect the rules forbid never starts. */
 export function step(s: MergeState, e: MergeEvent): MergeState {
   const bad = () => new Error(`merge: ${e.t} not allowed in ${s.phase}`);
   switch (e.t) {
     case "approve":
       if (s.phase !== "waiting") throw bad();
       return { ...s, phase: "merging", approved: true };
-    case "send-back":
-      if (s.phase !== "waiting") throw bad();
-      return { ...s, phase: "sent-back" };
     case "clean":
       if (s.phase !== "merging" || !s.approved) throw bad();
       return { ...s, phase: "merged" };

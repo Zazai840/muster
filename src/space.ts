@@ -87,6 +87,10 @@ export class LocalProvider implements SpaceProvider {
   }
 }
 
+const shared = new Map<string, LocalProvider>();
+/** One provider per repo for the whole process: its lock is what keeps concurrent worktree add and prune calls from colliding. */
+export const sharedProvider = (repo: string): LocalProvider => shared.get(repo) ?? shared.set(repo, new LocalProvider(repo)).get(repo)!;
+
 export async function removeWorktree(repo: string, path: string) {
   rmSync(path, { recursive: true, force: true });
   await git(repo, "worktree", "prune");

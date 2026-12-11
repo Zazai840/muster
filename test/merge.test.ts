@@ -7,7 +7,7 @@ import { step, waiting, type MergeEvent, type MergeState } from "../src/merge.ts
 // Bounded check: every legal event order from a waiting result, with fix commits f0..f2, up to the end of each path. Illegal events must throw.
 const FIXES = ["f0", "f1", "f2"];
 const EVENTS: MergeEvent[] = [
-  { t: "approve" }, { t: "send-back" }, { t: "clean" }, { t: "conflict" }, { t: "nofix" }, { t: "failed" },
+  { t: "approve" }, { t: "clean" }, { t: "conflict" }, { t: "nofix" }, { t: "failed" },
   ...FIXES.flatMap((commit): MergeEvent[] => [{ t: "fixed", commit }, { t: "review", commit, agrees: true }, { t: "review", commit, agrees: false }, { t: "landed", commit }]),
 ];
 
@@ -60,10 +60,8 @@ test("the check fails against a version that lands a fix without waiting for its
   assert.throws(() => walk(wrongFix), /merged without approval or an agreeing review/);
 });
 
-test("a review that disagrees returns the result, and a send back is possible only before approval", () => {
+test("a review that disagrees returns the result, and a fix is reviewed only on its own commit", () => {
   let s = step(step(step(waiting(), { t: "approve" }), { t: "conflict" }), { t: "fixed", commit: "f0" });
   assert.equal(step(s, { t: "review", commit: "f0", agrees: false }).phase, "returned");
   assert.throws(() => step(s, { t: "review", commit: "f1", agrees: true }));
-  s = step(waiting(), { t: "approve" });
-  assert.throws(() => step(s, { t: "send-back" }));
 });

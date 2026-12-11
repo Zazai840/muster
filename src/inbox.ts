@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { Store, type Task } from "./db.ts";
+import { Store, activeMerge, type Task } from "./db.ts";
 import type { Facts } from "./checks.ts";
 import { branchFor } from "./fleet.ts";
 import { deleteBranch, git as spaceGit } from "./space.ts";
@@ -49,8 +49,11 @@ function section(report: string, heading: string): string {
   return m?.[1].trim() ?? "";
 }
 
+/** The title of a result's merge commit, and of its row. */
+export const titleOf = (t: Task) => (JSON.parse(t.facts!) as Facts).report.title ?? t.goal;
+
 function itemFor(t: Task): Item | null {
-  if ((t.status !== "done" && t.status !== "needs-you") || t.verdict || t.merging || !t.branch || !t.facts) return null;
+  if ((t.status !== "done" && t.status !== "needs-you") || t.verdict || activeMerge(t) || !t.branch || !t.facts) return null;
   const f = JSON.parse(t.facts) as Facts;
   const proof = proofLine(f);
   if (!proof) return null;
@@ -91,12 +94,21 @@ export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?
   const t = store.task(id);
   if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
   const repo = repoOf(repoFor, t);
-  const title = (JSON.parse(t.facts!) as Facts).report.title ?? t.goal;
   let s: MergeState = step(waiting(), { t: "approve" });
-  try {
-    await git(repo, "merge", "--no-ff", "-m", title, t.branch!);
+  // The merge is staged, not committed, until the rules have allowed it.
+  const staged = await git(repo, "merge", "--no-ff", "--no-commit", t.branch!).then(() => true, () => false);
+  if (staged) {
     s = step(s, { t: "clean" });
-  } catch {
+    // A branch already in main stages nothing, and there is then nothing to commit.
+    const pending = await git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").then(() => true, () => false);
+    if (pending)
+      try {
+        await git(repo, "commit", "-m", titleOf(t));
+      } catch {
+        await git(repo, "merge", "--abort").catch(() => {});
+        return { ok: false, error: `Couldn't merge task ${id}. Nothing changed.` };
+      }
+  } else {
     const conflicted = (await git(repo, "diff", "--name-only", "--diff-filter=U").catch(() => ({ stdout: "" }))).stdout.trim() !== "";
     await git(repo, "merge", "--abort").catch(() => {});
     if (!conflicted || !fixer) return { ok: false, error: `Couldn't merge task ${id}: a conflict. Nothing changed.` };
@@ -104,7 +116,7 @@ export async function approve(store: Store, repoFor: RepoFor, id: number, fixer?
     const r = await fixConflict(store, t, repo, fixer, s);
     if (r.s.phase === "returned") return { ok: false, error: `Flagged: ${r.reason}` };
   }
-  store.update(id, { verdict: "merged", decided_at: Date.now() });
+  store.update(id, { verdict: "merged", decided_at: Date.now(), merging: null });
   store.event(id, "merged");
   await deleteBranch(repo, t.branch!);
   return { ok: true };
@@ -118,26 +130,25 @@ async function fixConflict(store: Store, t: Task, repo: string, fixer: ConflictF
     store.event(t.id, "returned", { why });
     return { s: to, reason };
   };
-  store.update(t.id, { merging: "fixing" });
+  store.setMerging(t.id, "fixing");
   store.event(t.id, "conflict");
   try {
     const base = (await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim();
     const fix = await fixer.fix(t, repo);
     if (!("commit" in fix)) return flag(fix.reason, step(s, { t: "nofix" }));
     s = step(s, { t: "fixed", commit: fix.commit });
-    store.update(t.id, { merging: "reviewing" });
+    store.setMerging(t.id, "reviewing");
     const r = await fixer.review(t, repo, fix.commit);
     s = step(s, { t: "review", commit: fix.commit, agrees: r.agrees });
     if (s.phase === "returned") return flag(`the senior review did not agree with the fix: ${r.reason}`, s);
+    // Fast-forward only: the fix was made on `base`, so a main that moved since lands nothing.
+    if ((await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base) return flag("the project moved on while the fix was made", step(s, { t: "failed" }));
+    s = step(s, { t: "landed", commit: fix.commit });
     try {
-      // Fast-forward only: the fix was made on `base`, so a main that moved since lands nothing.
-      if ((await spaceGit(repo, "rev-parse", "HEAD")).stdout.trim() !== base) throw new Error("the project moved on while the fix was made");
       await git(repo, "merge", "--ff-only", fix.commit);
     } catch (e) {
-      return flag(`the fix could not be merged: ${(e as Error).message.split("\n")[0]}`, step(s, { t: "failed" }));
+      return flag(`the fix could not be merged: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
     }
-    s = step(s, { t: "landed", commit: fix.commit });
-    store.update(t.id, { merging: null });
     return { s, reason: "" };
   } catch (e) {
     return flag(`the fix failed: ${(e as Error).message.split("\n")[0]}`, { ...s, phase: "returned" });
@@ -151,7 +162,6 @@ export async function sendBack(store: Store, repoFor: RepoFor, id: number, note:
   const t = store.task(id);
   if (!t || !itemFor(t)) return { ok: false, error: `task ${id} is not in the inbox` };
   if (!note.trim()) return { ok: false, error: "Say what to change: a send back needs a note." };
-  step(waiting(), { t: "send-back" });
   const base = (await git(repoOf(repoFor, t), "rev-parse", t.branch!)).stdout.trim();
   const newId = store.sendBack(t, note.trim(), base);
   store.update(id, { verdict: "sent-back", decided_at: Date.now() });
