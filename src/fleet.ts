@@ -159,6 +159,9 @@ export async function runFleet(o: FleetOptions): Promise<void> {
           heldOut = { state: r.rate >= bar ? "passed" : "failed", rate: r.rate, bar, rounds: heldOut.rounds, reason: "measured again after review fixes" };
         }
         if (review.fixes) tests = await testChanges(sp, run.base);
+        // The person's rule: Careful is done only when the held-out bar is met, however the review went.
+        if (review.state === "passed" && heldOut.state === "failed")
+          review = { ...review, state: "needs-you", reason: `held-out tests at ${Math.round(heldOut.rate! * 100)}%, under the ${Math.round(bar * 100)}% bar` };
       } else {
         gate = await runTheGate();
         if (t.level === "careful") review = { state: "needs-you", commit: "", fixes: 0, askYou: [], reason: "the agent made no changes to review" };
