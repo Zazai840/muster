@@ -283,7 +283,7 @@ test("the window's installed frame guard cancels a child frame's navigation even
 
 // Intent: finding page-can-omit-answer - a page counts as drawn only when something reaches the screen: an empty canvas, a zero-size or non-svg shape, hidden words and a lone svg title do not.
 test("a page that draws nothing visible is not a page", () => {
-  const nothing = ["<canvas width='100' height='40'></canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>"];
+  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>"];
   const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>"];
   for (const h of nothing) assert.equal(drawsSomething(h), false, h);
   for (const h of something) assert.equal(drawsSomething(h), true, h);
