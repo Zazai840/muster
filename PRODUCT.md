@@ -45,18 +45,23 @@
 - Never looks AI generated, and never looks like other IDEs. [A148]
 
 ## Capabilities and Constraints
-- Agents run in spaces; each project has its own spaces. [A17, A30]
+- Agents run in spaces on the person's own computer; each project has its own spaces. Cloud agents and cloud spaces are out of scope; Docker may come later as an optional local space, after the first release. [A17, A30, A197]
 - When the person asks something, Muster works out which space they mean, and asks them to pick when it cannot tell. [A17, A135]
 - A mission splits into jobs; a job runs one agent in a space and yields a result or a proposal. [A30, A38]
 - Every finished job reaches the person as one visual output, never nothing; an Answer job reads in a read-only space and changes no files. [A185]
 - Nothing merges by itself: every merge waits for the person's approval. [A68]
 - A result reaches the inbox only once its proof exists. [A115]
 - A failed merge goes back to the same agent, with a review from a senior model; the approval stands if that review agrees. [A41, A71]
-- Out of scope for the first version: a phone app, several people sharing one team, editing code by hand, billing and plans. [A22, A29, A64]
+- Out of scope for the first version: a phone app, several people sharing one team, editing code by hand, billing and plans, cloud agents and cloud spaces. [A22, A29, A64, A197]
 
 ## Brand Commitments
 - The name is Muster. [A28]
 - Muster is open source, and shows its licence text. [A28]
+- Muster is released as a free tool, with no billing or plans. [A196]
+
+## Positioning
+- Muster competes on visibility and trust, not on where agents run. [A196]
+- A result reaches the person only with its proof: tests that really ran, and a second model's review before any merge. [A11, A115, A41]
 
 ## Product Principles
 - Dropping a job or closing a space asks to confirm first. [A45]
