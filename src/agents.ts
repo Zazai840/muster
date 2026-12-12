@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -210,10 +210,10 @@ const CONNECT = `const c=require("net").connect(+process.argv[1],"127.0.0.1");c.
  * permission-denied answer, not any failure), the same two attempts succeed or refuse as expected without the boundary, and a write inside the scratch folder goes through, so a
  * broken profile or program cannot pass by failing everything. Only macOS has a sandbox program Muster can apply from outside; every other platform is refused.
  */
-export async function verifyAnswerBoundary(platform: NodeJS.Platform = process.platform, exe = SANDBOX_EXEC, profileOf: (scratch: string) => string = answerProfile): Promise<boolean> {
+export async function verifyAnswerBoundary(platform: NodeJS.Platform = process.platform, exe = SANDBOX_EXEC, profileOf: (scratch: string) => string = answerProfile, serverOf: (onConnect: (c: Socket) => void) => Server = createServer): Promise<boolean> {
   if (platform !== "darwin" || !existsSync(exe)) return false;
   let root: string | undefined;
-  const listener = createServer((c) => c.end());
+  const listener = serverOf((c) => c.end());
   try {
     root = mkdtempSync(join(tmpdir(), "muster-boundary-"));
     const scratch = join(root, "scratch"), outside = join(root, "outside");

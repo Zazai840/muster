@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
-import { codexAgent, fakeAgent } from "../src/agents.ts";
+import { createServer } from "node:net";
+import { codexAgent, fakeAgent, verifyAnswerBoundary } from "../src/agents.ts";
 import type { FleetOptions } from "../src/fleet.ts";import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { pageAndWords } from "../src/output.ts";
@@ -505,4 +506,30 @@ test("stopping a running job and a queued job leaves the rest of the mission goi
   await call("/api/stop", { id: running.id });
   await until((s) => s.team.filter((r: any) => r.state === "Stopped").length === 2);
   await until((s) => s.team.some((r: any) => r.state === "Done") && s.missions.length === 0);
+});
+
+// Intent: the finding "answer-boundary-probe-listener-error" - a check whose listener cannot start settles as unverified: the person sees one refusal for that Answer, no Answer launches,
+// and the service goes on answering. A listener that emits an error nobody handles would stop the whole process.
+test("a boundary check whose listener fails to start refuses that Answer and leaves the service running", { skip: process.platform !== "darwin" && "the check runs on macOS only" }, async (t) => {
+  const failing = () => {
+    const s = createServer();
+    s.listen = (() => (setImmediate(() => s.emit("error", new Error("EADDRINUSE"))), s)) as never;
+    return s;
+  };
+  const uncaught: unknown[] = [];
+  const watch = (e: unknown) => uncaught.push(e);
+  process.on("uncaughtException", watch);
+  t.after(() => void process.off("uncaughtException", watch));
+  const roles: string[] = [];
+  const agent: typeof fakeAgent = async (c) => (roles.push(c.role ?? "none"), fakeAgent(c));
+  const probe = { ...KEYED, enforced: () => verifyAnswerBoundary("darwin", undefined, undefined, failing) };
+  const { store, call, until } = await serving(t, 2, {}, agent, "claude", { claude: [], codex: [], probe });
+  assert.equal((await call("/api/ask", { text: "show me how web works" })).kind, "started");
+  const st = await until((s) => s.outputs.length === 1);
+  assert.equal(st.outputs[0].state, "failed");
+  assert.match(store.task(st.outputs[0].id)!.error ?? "", /has not verified that Claude/);
+  assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
+  assert.equal((await call("/api/ask", { text: "show me how api works" })).kind, "started", "the service still takes asks");
+  assert.equal((await until((s) => s.outputs.length === 2)).outputs.length, 2);
+  assert.deepEqual(uncaught, [], "no error escaped the check");
 });

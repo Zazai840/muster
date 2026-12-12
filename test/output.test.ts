@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
+import { execFile } from "node:child_process";
 import { answerProfile, answerRefusal, verifyAnswerBoundary, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
@@ -818,14 +819,18 @@ test("an Answer's program cannot reach a service on this computer, though it ask
   const port = (server.address() as { port: number }).port;
   const dir = mkdtempSync(join(tmpdir(), "muster-space-"));
   try {
-    const seen: string[] = [];
-    const connect = `require("net").connect(${port},"127.0.0.1").on("connect",()=>process.exit(0)).on("error",(e)=>{console.error(e.code);process.exit(3)})`;
+    const connect = `require("net").connect(${port},"127.0.0.1").on("connect",()=>process.exit(0)).on("error",(e)=>{console.log(e.code);process.exit(3)})`;
+    // The positive control: the same program, outside the boundary, reaches the same listener.
+    const open = await new Promise<number | null>((ok) => execFile(process.execPath, ["-e", connect], (e) => ok(e ? ((e as { code?: number }).code ?? null) : 0)));
+    assert.equal(open, 0, "the listener is reachable without the boundary");
+    let seen: { code: number | null; stderr: string } = { code: -1, stderr: "" };
     const query = async function* (a: { options: Record<string, any> }) {
-      seen.push(`connect: exit ${(await sh(process.execPath, ["-e", connect], a.options)).code}`);
-      yield { type: "result", subtype: "success", result: seen.join("\n") };
+      seen = await sh(process.execPath, ["-e", connect], a.options);
+      yield { type: "result", subtype: "success", result: "done" };
     };
-    const r = await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
-    assert.match(r.summary, /connect: exit 3/);
+    await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
+    assert.equal(seen.code, 3);
+    assert.equal(seen.stderr.trim(), "EPERM", "the kernel's refusal, not a refused or dropped connection");
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
