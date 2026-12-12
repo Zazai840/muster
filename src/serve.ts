@@ -358,7 +358,9 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         // Only a result waiting in the Inbox has a branch to read; a decided one's branch is gone.
         const waiting = last.inbox.flagged.concat(last.inbox.ready).some((i) => i.id === id);
         if (!t?.branch || !waiting) return send(res, 404, { error: "That result isn't in the Inbox any more." });
-        return send(res, 200, { title: last.inbox.flagged.concat(last.inbox.ready).find((i) => i.id === id)!.title, ...(await diffOf(repoFor(t), t.branch)) });
+        const g = (JSON.parse(t.facts!) as Facts).gate;
+        const gate = { state: g.state, cmd: g.cmd, exit: g.exit, log: g.log ?? g.tail ?? "" };
+        return send(res, 200, { title: last.inbox.flagged.concat(last.inbox.ready).find((i) => i.id === id)!.title, gate, ...(await diffOf(repoFor(t), t.branch)) });
       }
       if (req.method === "GET") {
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
