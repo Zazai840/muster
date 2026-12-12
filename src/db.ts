@@ -139,6 +139,8 @@ export function activeMerge(t: Pick<Task, "merging">): "fixing" | "reviewing" | 
   return sameProcess(Number(pid), started || null) ? (phase as "fixing" | "reviewing") : null;
 }
 
+const PAUSE = new Int32Array(new SharedArrayBuffer(4));
+
 export class Store {
   db: DatabaseSync;
 
@@ -147,13 +149,17 @@ export class Store {
     this.db = new DatabaseSync(path);
     // WAL + busy timeout let `status` and `kill` run from other processes while a run writes.
     this.db.exec("PRAGMA busy_timeout=5000");
-    try {
-      this.db.exec("PRAGMA journal_mode=WAL");
-    } catch {
-      // Two processes switching a new file to WAL at once each hold a read lock and want the write lock; SQLite fails
-      // one at once instead of waiting, as waiting would deadlock. Holding no lock now, this second switch waits for the
-      // first to finish under the busy timeout and finds the file already WAL.
-      this.db.exec("PRAGMA journal_mode=WAL");
+    // Several processes switching a new file to WAL at once can each fail with "database is locked": SQLite does not wait
+    // there, as waiting while holding a read lock would deadlock, and the busy timeout does not cover it. Retry with a pause
+    // until one switch lands (a switch that finds the file already WAL succeeds).
+    for (let tries = 0; ; tries++) {
+      try {
+        this.db.exec("PRAGMA journal_mode=WAL");
+        break;
+      } catch (e) {
+        if (tries >= 200) throw e;
+        Atomics.wait(PAUSE, 0, 0, 25);
+      }
     }
     // One write transaction around create and migrate: two processes opening a new file at once would otherwise both read a column as missing and both add it.
     this.db.exec("BEGIN IMMEDIATE");
