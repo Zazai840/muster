@@ -198,13 +198,13 @@ test("both follow-up actions carry bounded visible content and only the original
   }
 });
 
-// Intent: finding follow-up-drops-page - from a page with its own stylesheet, both actions carry the figure's labels and the written answer, never its other words, which the sheet may hide; a page without one carries what it shows.
-test("both follow-up actions carry a styled page's labels and written answer, not its possibly hidden words", async (t) => {
+// Intent: finding follow-up-drops-page - from a page with its own stylesheet, both actions carry every word and label the page has, plus the written answer, saying its styles may hide some; a page without one carries what it shows.
+test("both follow-up actions carry a styled page's every word and label with a note that its styles may hide some", async (t) => {
   const { store, call, until } = await serving(t);
   const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
   const [plain, styled] = store.tasks(run);
   store.update(plain.id, { status: "done", finished_at: 5, result: "", output: "<p>Plain page words</p>" });
-  store.update(styled.id, { status: "done", finished_at: 5, result: "Written answer: Ask feeds Plan.", output: "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><svg role='img' aria-label='Ask leads to Plan'><title>Plan feeds Work</title><rect width='9' height='9'/></svg>" });
+  store.update(styled.id, { status: "done", finished_at: 5, result: "Written answer: Ask feeds Plan.", output: "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><p>Visible prose only the page says</p><svg role='img' aria-label='Ask leads to Plan'><title>Plan feeds Work</title><rect width='9' height='9'/></svg>" });
   await call("/api/outputs/follow-up", { id: plain.id, kind: "answer", text: "more" });
   let n = 1;
   await until((s) => s.team.length >= ++n);
@@ -214,8 +214,8 @@ test("both follow-up actions carry a styled page's labels and written answer, no
     await call("/api/outputs/follow-up", { id: styled.id, kind, text: "more" });
     await until((s) => s.team.length >= ++n);
     const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
-    for (const kept of ["Ask leads to Plan", "Plan feeds Work", "Written answer: Ask feeds Plan.", "only labels are carried"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
-    assert.ok(!goal.includes("Maybe hidden") && !goal.includes("What the page shows"), `${kind}: unverifiable words carried`);
+    for (const kept of ["Ask leads to Plan", "Plan feeds Work", "Written answer: Ask feeds Plan.", "styles may hide some of these words"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
+    assert.ok(goal.includes("Maybe hidden") && goal.includes("Visible prose only the page says") && !goal.includes("What the page shows"), `${kind}: page-only prose dropped or called shown`);
   }
 });
 

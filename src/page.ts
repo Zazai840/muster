@@ -44,15 +44,15 @@ const num = (attrs: string, name: string) => {
 };
 const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']?[^"'\\s]`, "i").test(attrs);
 
-/** How sure a shape is to have size: 2 when its own attributes give it (a rect needs width and height, a circle a radius, a path its data), 1 when only a class, id or style may (the page's stylesheet is the browser's to apply), 0 when nothing can. */
-function sized(tag: string, attrs: string): 0 | 1 | 2 {
+/** How sure a shape is to have size: 2 when its own attributes give it (a rect needs width and height, a circle a radius, a path its data), 1 when only a style attribute may, or a class or id may and the page has a stylesheet (the stylesheet is the browser's to apply; with none, a class or id sizes nothing), 0 when nothing can. */
+function sized(tag: string, attrs: string, styled: boolean): 0 | 1 | 2 {
   const own = tag === "rect" ? (num(attrs, "width") ?? 0) > 0 && (num(attrs, "height") ?? 0) > 0
     : tag === "circle" ? (num(attrs, "r") ?? 0) > 0
     : tag === "ellipse" ? (num(attrs, "rx") ?? 0) > 0 && (num(attrs, "ry") ?? 0) > 0
     : tag === "path" ? has(attrs, "d")
     : tag === "polygon" || tag === "polyline" ? has(attrs, "points")
     : true;
-  return own ? 2 : has(attrs, "class") || has(attrs, "style") || has(attrs, "id") ? 1 : 0;
+  return own ? 2 : has(attrs, "style") || (styled && (has(attrs, "class") || has(attrs, "id"))) ? 1 : 0;
 }
 
 /**
@@ -67,6 +67,7 @@ function walk(html: string, labels: boolean, only = false): { text: string; shap
   let tail = html.slice(end).replace(/<!--[\s\S]*$/, "");
   html = html.slice(0, end);
   const out = { text: "", shapes: 0, maybe: 0 };
+  const styled = /<style\b/i.test(html);
   let metaN = 0;
   const stack: { tag: string; off: boolean; defs: boolean; svg: boolean; meta: boolean }[] = [];
   let offN = 0, defsN = 0, svgN = 0;
@@ -104,7 +105,7 @@ function walk(html: string, labels: boolean, only = false): { text: string; shap
       if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => (x[1] ?? x[2]).replace(/</g, "&lt;").replace(/>/g, "&gt;")).join(" ")} `;
       const drawable = !defsN && !isDefs.test(tag);
       const inSvg = svgN > 0 || tag === "svg";
-      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag)) { const z = sized(tag, attrs); if (z === 2) out.shapes++; else if (z === 1) out.maybe++; }
+      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag)) { const z = sized(tag, attrs, styled); if (z === 2) out.shapes++; else if (z === 1) out.maybe++; }
       // A local reference (`<use href="#shape">`) draws what it points at, which the window allows.
       if (drawable && inSvg && tag === "use") { const to = /\b(?:xlink:)?href\s*=\s*["']#([\w-]+)/i.exec(attrs)?.[1]; if (to) uses.push(to.toLowerCase()); }
       if (drawable && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;

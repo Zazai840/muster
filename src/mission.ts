@@ -165,15 +165,15 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!project) throw new Error("That project is no longer in Muster.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
-  // Reference data, each part bounded: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts), what the page shows
-  // (hidden content left out, figure meaning kept) and the written answer, each cut on its own so a long answer cannot take the figures' share.
+  // Reference data, each part bounded: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts), what the page says
+  // (its words and figure labels) and the written answer, each cut on its own so a long answer cannot take the figures' share.
   const said = t.result?.trim() ?? "";
-  // A page with its own stylesheet may hide any of its words and Muster cannot render it, so only what the page says about its figures (labels, titles, descriptions) is carried from it.
+  // Muster cannot render a page with its own stylesheet, so it cannot tell which words that sheet hides: all the page's words and figure labels are carried, and the label says some may not have been shown.
   const styled = /<style\b/i.test(t.output ?? "");
-  const drawn = plainText(t.output ?? "", styled);
+  const drawn = plainText(t.output ?? "");
   const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
   const origin = (t.origin ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal).replace(/\s+/g, " ").slice(0, 2000);
-  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `${styled ? "What the page says about its figures (its own styles may hide its other words, so only labels are carried)" : "What the page shows"}:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `${styled ? "Every word on the page, with its figure labels (its own styles may hide some of these words)" : "What the page shows"}:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
   const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" }, origin: origin || undefined };
   const mission = d.store.addMission(ask, [job], d.agentName);

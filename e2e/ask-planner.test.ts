@@ -428,24 +428,22 @@ test("a styled figure is drawn at its stylesheet's size, with readable words, un
   await readable("#o-frame");
 });
 
-// Intent: finding page-can-omit-answer - a fragment whose only shape nothing sizes still has its separately written answer readable and open on the bar and on Outputs.
-test("a blank figure leaves the written answer open on the bar and on Outputs", async (t) => {
+// Intent: finding page-can-omit-answer - a fragment whose only shape nothing sizes (a class with no stylesheet) is a known blank: Muster's readable page replaces it on the bar and on Outputs.
+test("a known blank figure is replaced by the written answer on the bar and on Outputs", async (t) => {
   const s = await served(t);
   const page = await open(s.url);
   await ask(page, "show me the BLANKSHAPE figure");
   await page.getByRole("button", { name: "web" }).click();
   await page.locator("[data-pick-go]").click();
-  await page.locator("#ask-out details.words").waitFor();
-  const openIn = async (scope: string) => {
-    assert.equal(await page.locator(`${scope} details.words`).getAttribute("open"), "", `${scope}: words open`);
-    const text = await page.locator(`${scope} .textalt`).innerText();
-    assert.match(text, /The answer is written here, outside the drawing\./);
-    assert.match(text, /An empty figure/);
+  await page.locator("#ask-out iframe").waitFor();
+  const shown = async (scope: string) => {
+    const f = page.frameLocator(`${scope} iframe`);
+    await f.locator("body").getByText("The answer is written here, outside the drawing.").waitFor();
+    assert.equal(await f.locator("rect.nothing").count(), 0, `${scope}: blank agent drawing mounted`);
   };
-  await openIn("#ask-out");
+  await shown("#ask-out");
   await page.locator("#ask-out a").click();
-  await page.locator("#o-frame details.words").waitFor();
-  await openIn("#o-frame");
+  await shown("#o-frame");
 });
 
 // Intent: finding output-reprocesses-markup - a reply for an earlier state of a job, arriving after the reply for its current state, neither replaces the page being read nor evicts it, and nothing is fetched again.

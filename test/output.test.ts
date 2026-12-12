@@ -159,8 +159,9 @@ test("the fallback page says when the report gave no After", () => {
 // Intent: finding page-can-omit-answer - a drawing's words are the agent's own, every word its page carries, or a plain statement that none was supplied.
 test("a drawing's readable words are the agent's own or say none were sent", () => {
   const svg = "<svg viewBox='0 0 9 9'><rect class='a'/></svg>";
-  assert.equal(drawsSomething(svg), true, "geometry may come from the page's stylesheet");
-  assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: svg }))!.words, "The agent sent no explanation with this drawing.");
+  assert.equal(drawsSomething(svg), false, "a class with no stylesheet to size it is a known blank");
+  assert.equal(drawsSomething(`<style>.a{width:9px;height:9px}</style>${svg}`), true, "geometry may come from the page's stylesheet");
+  assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.a{width:9px;height:9px}</style>${svg}` }))!.words, "The agent sent no explanation with this drawing.");
   const w = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.h{display:none}</style><p class='h'>Plan feeds Work</p>${svg}` }))!.words;
   assert.equal(w, "Plan feeds Work", "a word a stylesheet might show is kept");
 });
@@ -168,12 +169,14 @@ test("a drawing's readable words are the agent's own or say none were sent", () 
 // Intent: finding page-can-omit-answer - a shape sized only by a class, id or style may paint nothing, so its page keeps its words open beside it; a shape its own attributes size, or any visible text, does not need that.
 test("a page that may paint nothing has its words open", () => {
   const open = (output: string) => pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "Written answer.", output }))!.open;
-  assert.equal(open("<svg><rect class='x'/></svg>"), true, "a class no one defines");
-  assert.equal(open("<svg><rect id='x'/></svg>"), true);
+  assert.equal(open("<style>.x{fill:red}</style><svg><rect class='x'/></svg>"), true, "a class a sheet may size");
+  assert.equal(open("<svg><rect style='width:3px;height:3px'/></svg>"), true, "an inline style may size it");
   assert.equal(open("<style>.x{fill:red}</style><p>Plain words</p><svg><rect width='3' height='3'/></svg>"), true, "a page with its own sheet");
   assert.equal(open("<svg><rect width='3' height='3'/></svg>"), false);
   assert.equal(open("<p>Plain words</p>"), false);
-  assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: "<svg><rect class='x'/></svg>" }))!.words, "The agent sent no explanation with this drawing.");
+  const blank = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "Written answer.", output: "<svg><rect class='x'/></svg>" }))!;
+  assert.match(blank.html, /Written answer\./, "a known blank drawing is replaced by Muster's page with the answer");
+  assert.ok(!blank.html.includes("class=\"x\""), "the blank drawing is not mounted");
 });
 
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
