@@ -585,6 +585,8 @@ test("reading a deeply nested or huge page stays fast", () => {
     ["<style>[data-role=\"a b\"]{width:9px;height:9px}</style><svg><rect data-role='a&amp;b'/></svg>", false, false],
     ["<style>[data-role=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='x&amp;y&amp;z'/></svg>", false, false],
     ["<style>[data-role=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='b&amp;c'/></svg>", false, false],
+    ["<style>[data-role=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='b&AMP;c'/></svg>", false, false],
+    ["<style>[data-role=\"b&c\"]{width:9px;height:9px}</style><svg><rect data-role='b&AMP;c'/></svg>", true, false],
     ["<style>[data-role~=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='b a'/></svg>", true, false],
     ["<style>:is(.p .legend){width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>:where(.legend .p){width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],

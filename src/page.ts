@@ -39,7 +39,7 @@ function decode(text: string): string {
 // exactly (a named entity beyond the five core ones, a semicolon-less name, a remapped numeric code), so the
 // caller keeps the drawing instead of judging a value it cannot know.
 function attrValue(raw: string): { text: string; unsure: boolean } {
-  const core: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+  const core: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", AMP: "&", LT: "<", GT: ">", QUOT: '"' };
   let unsure = false;
   const text = raw.replace(/&(#x[\da-f]+;?|#\d+;?|[a-z][a-z\d]*;?)/gi, (m, e: string) => {
     if (e[0] === "#") {
