@@ -34,9 +34,10 @@ async function ensureServe() {
   let s = await alive();
   if (s) return s;
   // The launch check's service is the launcher's, started before this window and stopped by it; the window never starts or stops one there.
-  if (!smoke) spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } }).unref();
+  // The service runs on the Node that ships inside Electron (24, with node:sqlite), so an install needs no Node of its own.
+  if (!smoke) spawn(process.execPath, [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home, ELECTRON_RUN_AS_NODE: "1" } }).unref();
   for (let i = 0; i < 100 && !(s = existsSync(serveFile) && (await alive())); i++) await sleep(100);
-  if (!s) throw new Error("muster serve did not start; is node 24 or newer on the PATH?");
+  if (!s) throw new Error("muster serve did not start");
   return s;
 }
 

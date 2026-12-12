@@ -1,0 +1,63 @@
+name: release
+# A v* tag builds the installers and attaches them to a GitHub release. A pull request that touches packaging builds them too, to prove they still build and start, but publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "package.json", "package-lock.json", "electron/**"]
+
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: mac-arm64 }
+          - { os: macos-15-intel, name: mac-x64 }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-latest, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - name: Version the build from its tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+      # Unsigned: no certificate is configured, so builds neither sign nor notarise.
+      - run: npm run dist
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
+      # Starts the unpacked app on its own bundled Node and waits for the Inbox, the same launch check CI runs on source.
+      - name: Launch the packaged app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d dist/mac*/Muster.app)/Contents
+          MUSTER_SMOKE_APP="$PWD/$app/MacOS/Muster" MUSTER_SMOKE_APP_DIR="$PWD/$app/Resources/app" node electron/smoke.mjs
+      - name: Launch the packaged app (Linux)
+        if: runner.os == 'Linux'
+        run: MUSTER_SMOKE_APP="$PWD/dist/linux-unpacked/muster" MUSTER_SMOKE_APP_DIR="$PWD/dist/linux-unpacked/resources/app" xvfb-run -a node electron/smoke.mjs --no-sandbox
+      - name: Launch the packaged app (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: MUSTER_SMOKE_APP="$PWD/dist/win-unpacked/Muster.exe" MUSTER_SMOKE_APP_DIR="$PWD/dist/win-unpacked/resources/app" node electron/smoke.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.name }}
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.AppImage
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: installers
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: installers, pattern: "installer-*", merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --title "Muster $GITHUB_REF_NAME" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }
