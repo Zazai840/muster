@@ -2,14 +2,12 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { Agent, AgentResult } from "./agents.ts";
 import type { Kind, Routed, Store } from "./db.ts";
-import { plainText } from "./page.ts";
 import { routeLines, type Route } from "./route.ts";
-import { outputFor } from "./output.ts";
+import { outputFor, readableOf } from "./output.ts";
 import { currentCommit } from "./space.ts";
 
 /** A mission of more than this many jobs shows its split for approval first [A132, A156]. */
 export const BIG_MISSION = 10;
-const FOLLOW_CAP = 40_000;
 
 export const planPrompt = (goal: string, projects: string[]) =>
   `Split this goal into jobs. Each job is one piece of work for one agent in one project, and the jobs do not wait on each other. Label each job with its kind:
@@ -165,15 +163,12 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!project) throw new Error("That project is no longer in Muster.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
-  // Reference data, each part bounded: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts), what the page says
-  // (its words and figure labels) and the written answer, each cut on its own so a long answer cannot take the figures' share.
-  const said = t.result?.trim() ?? "";
-  // Muster cannot render a page with its own stylesheet, so it cannot tell which words that sheet hides: all the page's words and figure labels are carried, and the label says some may not have been shown.
+  // Reference data: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts) and the same bounded readable companion the output shows.
+  // Muster cannot render a page with its own stylesheet, so it cannot tell which of its words that sheet hides: they are carried, and the label says some may not have been shown.
   const styled = /<style\b/i.test(t.output ?? "");
-  const drawn = plainText(t.output ?? "");
-  const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
+  const { words } = readableOf(t);
   const origin = (t.origin ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal).replace(/\s+/g, " ").slice(0, 2000);
-  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `${styled ? "Every word on the page, with its figure labels (its own styles may hide some of these words)" : "What the page shows"}:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const reference = [origin ? `Original request: ${origin}` : "", words ? `${styled ? "The result, its written answer first and then every word on its page with its figure labels (the page's own styles may hide some of these words)" : "The result: its written answer, then what its page shows"}:\n${words}` : ""].filter(Boolean).join("\n\n");
   const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" }, origin: origin || undefined };
   const mission = d.store.addMission(ask, [job], d.agentName);

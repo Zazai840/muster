@@ -161,6 +161,9 @@ test("a drawing's readable words are the agent's own or say none were sent", () 
   const svg = "<svg viewBox='0 0 9 9'><rect class='a'/></svg>";
   assert.equal(drawsSomething(svg), false, "a class with no stylesheet to size it is a known blank");
   assert.equal(drawsSomething(`<style>.a{width:9px;height:9px}</style>${svg}`), true, "geometry may come from the page's stylesheet");
+  assert.equal(drawsSomething(`<style>#other{fill:red}</style>${svg}`), false, "an unrelated stylesheet cannot size it");
+  assert.equal(drawsSomething("<style>rect{width:9px;height:9px}</style><svg viewBox='0 0 9 9'><rect/></svg>"), true, "an element selector sizes a bare shape");
+  assert.equal(drawsSomething("<style>@media screen{svg *{width:9px}}</style><svg><rect/></svg>"), true, "a universal selector may");
   assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.a{width:9px;height:9px}</style>${svg}` }))!.words, "The agent sent no explanation with this drawing.");
   const w = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.h{display:none}</style><p class='h'>Plan feeds Work</p>${svg}` }))!.words;
   assert.equal(w, "Plan feeds Work", "a word a stylesheet might show is kept");

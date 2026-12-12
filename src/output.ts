@@ -102,16 +102,28 @@ export function pageFor(t: Task): string | null {
   return pageAndWords(t)?.html ?? null;
 }
 
+/**
+ * The one bounded readable companion of a result: its written answer, then every word and figure label its page carries (a stylesheet may hide some).
+ * The display and both follow-up actions use it, so none can carry words the other does not show; each part keeps its share of the cap.
+ */
+export function readableOf(t: Task): { said: string; drawn: string; words: string } {
+  const said0 = t.result?.trim() ?? "", drawn0 = t.output ? plainText(t.output) : "";
+  const drawn1 = drawn0 && !said0.includes(drawn0) ? drawn0 : "";
+  const half = WORDS_CAP / 2;
+  const said = said0.slice(0, drawn1 ? Math.max(half, WORDS_CAP - drawn1.length) : WORDS_CAP);
+  const drawn = drawn1.slice(0, WORDS_CAP - said.length);
+  return { said, drawn, words: [said, drawn].filter(Boolean).join("\n\n") };
+}
+
 /** The page, and for an agent's own page the answer's words too: the window keeps them readable beside the frame, since no server-side test can say what a browser will show. */
 export function pageAndWords(t: Task): { html: string; words: string; open: boolean } | null {
   const state = endState(t);
   if (!state) return null;
   if (t.output && drawsSomething(t.output)) {
-    const said = t.result?.trim() ?? "", drawn = plainText(t.output);
-    // The words are the agent's own (written answer, then every word the page carries, shown or not). A bare drawing says so instead of being given words it did not write.
-    const words = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n") || "The agent sent no explanation with this drawing.";
+    // A bare drawing says so instead of being given words it did not write.
+    const words = readableOf(t).words || "The agent sent no explanation with this drawing.";
     // A page whose drawing may be blank (shapes sized only by its stylesheet, or by nothing it says) has its words open, never collapsed behind it.
-    return { html: t.output, words: words.slice(0, WORDS_CAP), open: !drawsSurely(t.output) || /<style\b/i.test(t.output) };
+    return { html: t.output, words, open: !drawsSurely(t.output) || /<style\b/i.test(t.output) };
   }
   return { html: fallbackPage(t, state), words: "", open: false };
 }

@@ -16,6 +16,10 @@ if (smoke) {
   app.setPath("userData", join(dir, "profile"));
   // The service reads this and answers as a signed-in "smoke" itself, so no `gh` program runs on any platform.
   process.env.MUSTER_GITHUB_STANDIN = "1";
+  // Independent of the service's own code: a real `gh`, were one ever started, finds an empty configuration and no token, so it is signed out and reads no account.
+  mkdirSync(join(dir, "gh-config"));
+  process.env.GH_CONFIG_DIR = join(dir, "gh-config");
+  for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) delete process.env[k];
 }
 const home = process.env.MUSTER_HOME || join(homedir(), ".muster");
 const root = join(import.meta.dirname, "..");

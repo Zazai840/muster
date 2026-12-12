@@ -7,6 +7,7 @@ import { Store } from "../src/db.ts";
 import { fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
+import { pageAndWords } from "../src/output.ts";
 import { fixtureRepo, fakeGithub } from "./helpers.ts";
 
 // Intent: A132 - the planner's answer splits a goal; an answer that cannot be used is refused, not guessed at.
@@ -194,7 +195,7 @@ test("both follow-up actions carry bounded visible content and only the original
     const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
     for (const kept of ["Ask flows into Plan", "Plan feeds Work", "Output", "Original request: the very first ask"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
     assert.ok(!goal.includes("QQQQQ") && !goal.includes("secret words") && !goal.includes("forged"), `${kind}: earlier prompt or hidden words carried`);
-    assert.ok(goal.includes("[Cut here") && goal.length < 45_000 + 40_000, `${kind}: bounded`);
+    assert.ok(goal.length < 55_000, `${kind}: bounded`);
   }
 });
 
@@ -209,13 +210,30 @@ test("both follow-up actions carry a styled page's every word and label with a n
   let n = 1;
   await until((s) => s.team.length >= ++n);
   const plainGoal = store.tasks(store.runIds().at(-1)!)[0].goal;
-  assert.match(plainGoal, /What the page shows:\nPlain page words/);
+  assert.match(plainGoal, /what its page shows:\nPlain page words/);
   for (const kind of ["answer", "change"] as const) {
     await call("/api/outputs/follow-up", { id: styled.id, kind, text: "more" });
     await until((s) => s.team.length >= ++n);
     const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
     for (const kept of ["Ask leads to Plan", "Plan feeds Work", "Written answer: Ask feeds Plan.", "styles may hide some of these words"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
-    assert.ok(goal.includes("Maybe hidden") && goal.includes("Visible prose only the page says") && !goal.includes("What the page shows"), `${kind}: page-only prose dropped or called shown`);
+    assert.ok(goal.includes("Maybe hidden") && goal.includes("Visible prose only the page says") && !goal.includes("what its page shows"), `${kind}: page-only prose dropped or called shown`);
+  }
+});
+
+// Intent: finding follow-up-drops-page - the two actions carry the same bounded readable companion the output shows, so a long written answer never pushes the page's figure labels out of it.
+test("both follow-up actions carry what the output shows when a long answer meets a styled page", async (t) => {
+  const { store, call, until } = await serving(t);
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: "a", kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } }]);
+  const [task] = store.tasks(run);
+  store.update(task.id, { status: "done", finished_at: 5, result: "Long answer. ".repeat(20_000), output: "<style>rect{fill:red}</style><svg role='img' aria-label='Ask leads to Plan'><rect width='9' height='9'/></svg>" });
+  const shown = pageAndWords(store.task(task.id)!)!.words;
+  assert.match(shown, /Ask leads to Plan/, "the display keeps the figure label");
+  let n = 1;
+  for (const kind of ["answer", "change"] as const) {
+    await call("/api/outputs/follow-up", { id: task.id, kind, text: "more" });
+    await until((s) => s.team.length >= ++n);
+    const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+    assert.ok(goal.includes(shown), `${kind}: carries exactly what the output shows`);
   }
 });
 

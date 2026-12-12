@@ -428,6 +428,31 @@ test("a styled figure is drawn at its stylesheet's size, with readable words, un
   await readable("#o-frame");
 });
 
+// Intent: finding page-can-omit-answer - an element selector in the page's stylesheet sizes a bare figure (kept, drawn at that size), and a stylesheet that cannot reach the only shape leaves a known blank (replaced), on the bar and on Outputs.
+for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false]] as const) {
+  test(`a stylesheet ${drawn ? "that reaches" : "that cannot reach"} the figure: ${drawn ? "drawn at its size" : "replaced by the written answer"} on the bar and on Outputs`, async (t) => {
+    const s = await served(t);
+    const page = await open(s.url);
+    await ask(page, `show me the ${word} figure`);
+    await page.getByRole("button", { name: "web" }).click();
+    await page.locator("[data-pick-go]").click();
+    await page.locator("#ask-out iframe").waitFor();
+    const check = async (scope: string) => {
+      const f = page.frameLocator(`${scope} iframe`);
+      if (drawn) {
+        await f.locator("rect").waitFor();
+        assert.equal(Math.round((await f.locator("rect").boundingBox())!.width), 120, `${scope}: the stylesheet's width`);
+      } else {
+        await f.locator("body").getByText("The answer is written here, outside the drawing.").waitFor();
+        assert.equal(await f.locator("rect.nothing").count(), 0, `${scope}: blank agent drawing mounted`);
+      }
+    };
+    await check("#ask-out");
+    await page.locator("#ask-out a").click();
+    await check("#o-frame");
+  });
+}
+
 // Intent: finding page-can-omit-answer - a fragment whose only shape nothing sizes (a class with no stylesheet) is a known blank: Muster's readable page replaces it on the bar and on Outputs.
 test("a known blank figure is replaced by the written answer on the bar and on Outputs", async (t) => {
   const s = await served(t);
