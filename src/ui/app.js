@@ -639,24 +639,47 @@ function renderAsk() {
     if ($("#ask-pending").dataset.html !== pending) { $("#ask-pending").dataset.html = pending; $("#ask-pending").innerHTML = pending; }
   } else setAsk("");
 }
+// The bar's chip names what the line will start. It is a guess from the words until the person switches it (⌘J); once switched, it is their choice and the service gives every job that kind.
+const KINDS = ["Answer", "Change", "Propose"];
+// A leading "@project" only names the project, so the words after it decide.
+const guessKind = (t) => (t = t.replace(/^@\S+\s+/, ""), /^propose\b/i.test(t) ? "Propose" : /\?$/.test(t) || /^(show|explain|describe|how|what|why|who|where|when|which|is|are|does|do|can)\b/i.test(t) ? "Answer" : "Change");
+const kindIn = $("#ask-kind");
+function renderKind() {
+  const text = askIn.value.trim();
+  if (!text) S.kind = null;
+  kindIn.hidden = !text;
+  if (!text) return;
+  const k = S.kind ?? guessKind(text);
+  kindIn.textContent = k;
+  kindIn.dataset.kind = k;
+  kindIn.setAttribute("aria-label", `${k}${S.kind ? "" : ", guessed"}. Press ⌘J to switch.`);
+}
+function cycleKind() {
+  if (!askIn.value.trim()) return;
+  S.kind = KINDS[(KINDS.indexOf(S.kind ?? guessKind(askIn.value.trim())) + 1) % KINDS.length];
+  renderKind();
+}
 async function ask(projects) {
   const text = askIn.value.trim();
   if (!text || S.offline) return;
+  const kind = (S.kind ?? guessKind(text)).toLowerCase();
   S.ask = { busy: true, chosen: new Set() };
   renderAsk();
-  const r = await post("/api/ask", { text, projects });
+  const r = await post("/api/ask", { text, projects, kind });
   S.ask = { chosen: new Set(projects ?? []) };
   if (!r) S.ask.error = "Couldn't reach Muster. Try again?";
   else if (r.error) S.ask.error = `${r.error} Try again?`;
   else if (r.kind === "pick") S.ask.pick = r;
   else if (r.kind === "proposal") {
     askIn.value = "";
+    renderKind();
     S.ask = { chosen: new Set() };
     S.pp.sel = r.proposal;
     location.hash = "#proposals";
   }
   else {
     askIn.value = "";
+    renderKind();
     // A mission with an Answer keeps it under the bar; one with anything else opens the Planner as well.
     S.ask = { chosen: new Set(), ...(r.answers > 0 && { watch: { mission: r.mission, answers: r.answers } }) };
     if (r.kind !== "started" || r.answers < r.jobs) location.hash = "#planner";
@@ -664,7 +687,8 @@ async function ask(projects) {
   renderAsk();
 }
 $("#ask").addEventListener("submit", (e) => { e.preventDefault(); ask(); });
-askIn.addEventListener("input", () => { if (S.ask.watch || S.ask.pick || S.ask.error) { S.ask = { chosen: new Set() }; renderAsk(); } });
+kindIn.addEventListener("click", () => { cycleKind(); askIn.focus(); });
+askIn.addEventListener("input", () => { renderKind(); if (S.ask.watch || S.ask.pick || S.ask.error) { S.ask = { chosen: new Set() }; renderAsk(); } });
 askIn.addEventListener("keydown", (e) => { if (e.key === "Escape") { S.ask = { chosen: new Set() }; renderAsk(); askIn.blur(); } });
 askOut.addEventListener("click", (e) => {
   const retry = e.target.closest("[data-ask-retry]");
@@ -678,6 +702,7 @@ askOut.addEventListener("click", (e) => {
   askOut.querySelector(`[data-pick="${CSS.escape(t.dataset.pick)}"]`)?.focus();
 });
 document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "j" && document.activeElement === askIn) { e.preventDefault(); cycleKind(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); askIn.focus(); askIn.select(); }
 });
 

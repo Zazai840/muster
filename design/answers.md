@@ -1177,3 +1177,24 @@ shown: link the saved sign-in as before; refuse Codex Answers unless renewals ca
 picked: Refuse Codex Answers unless renewals can coordinate
 where: card review of MUST-38 (question 2)
 note: Codex Answers need an API key in CODEX_API_KEY, which is never renewed. The saved sign-in is not linked or copied into the Answer home; a home that holds a sign-in file Muster did not put there is refused. The refusal is checked with disposable credentials only.
+
+## A193 · intent chip · 2026-12-12
+asked: Does the ask bar's chip decide the kind, or only predict it?
+shown: decides; predicts; something else (none recommended)
+picked: Decides: the chip is your choice. Every job from that line gets that kind, so the Planner only splits it
+where: card intent-chip-questions (question 1)
+note: so one line from the bar is all Answer, all Change or a Propose; a line the Planner would label as a mix is no longer started from the bar. The chip shows a guess from the words until the person switches it, and the guess is what is sent if they do not.
+
+## A194 · intent chip · 2026-12-12
+asked: Which key switches the chip?
+shown: Tab; ⌘↓ and ⌘↑; ⌘J; something else (none recommended)
+picked: ⌘J, cycling
+where: card intent-chip-questions (question 2)
+note: cycles Answer, Change, Propose while the bar has focus (Ctrl+J off a Mac); pressing the chip does the same.
+
+## A195 · intent chip · 2026-12-12
+asked: Where does the chip sit?
+shown: inside the bar before ⌘K; a line under the bar (none recommended)
+picked: Inside the bar, right side before ⌘K
+where: card intent-chip-questions (question 3)
+note: shown only while the bar holds words. A leading @project is ignored when guessing. Builder's call: a rounded pill in the bar's glass look, same text size.
