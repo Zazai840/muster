@@ -163,14 +163,19 @@ const present = (f: string): boolean => {
 };
 
 /** What the refusal reads besides the managed files; tests give disposable ones. */
-export interface Probe { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; resolve?: typeof resolveSettings }
+export interface Probe { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; resolve?: typeof resolveSettings; enforced?: (agent: string) => boolean }
 
 /**
- * Why an agent cannot run an Answer job here, or null. An Answer runs only where its read-only boundary can be established before it starts; anything else is refused with a reason.
- * - Claude: the SDK resolves the policy this computer applies (managed files, plist, registry, the cached service policy) and none may exist, and the sign-in must be an API key,
- *   since an account sign-in can receive policy from a service that leaves nothing to read here.
- * - Codex: a read-only sandbox the OS enforces (not on Windows), no system configuration, and an API key in CODEX_API_KEY: a saved sign-in is renewed under a lock
- *   that the person's own Codex session does not share with Muster, so only a key, which is never renewed, is coordinated.
+ * Whether Muster has verified that this agent's read-only boundary holds on this computer. None is yet: Claude can be sent policy from a service when it starts, which nothing here can read first,
+ * and the installed Codex program's sandbox is the program's own claim, not something Muster has seen deny a write. A setup is added here only with a check that observes the denial.
+ */
+const enforced = (_agent: string): boolean => false;
+
+/**
+ * Why an agent cannot run an Answer job here, or null. An Answer runs only where its read-only boundary is verified before it starts; anything else is refused with a reason.
+ * Each local condition below is necessary, not enough: the last gate (`enforced`) admits a setup only once a check has seen its boundary hold.
+ * - Claude: no managed file, an API key (an account sign-in can receive policy from a service), and a clean read of the policy the SDK can see (which is only the cached service policy).
+ * - Codex: no system configuration, not Windows, and an API key in CODEX_API_KEY: a saved sign-in is renewed under a lock that the person's own Codex session does not share with Muster.
  * - Gemini has no read-only mode.
  */
 export async function answerRefusal(agent: string, claude: readonly string[] = MANAGED_CLAUDE, codex: readonly string[] = SYSTEM_CODEX, probe: Probe = {}): Promise<string | null> {
@@ -192,6 +197,7 @@ export async function answerRefusal(agent: string, claude: readonly string[] = M
     if (platform === "win32") return "Codex's read-only sandbox is not verified on Windows, so Codex does not run Answer jobs here.";
     if (!env.CODEX_API_KEY) return "Codex runs Answer jobs only with an API key in CODEX_API_KEY. A saved sign-in is renewed under a lock your own Codex session does not share with Muster, so Codex does not run Answer jobs here.";
   }
+  if ((agent === "claude" || agent === "codex") && !(probe.enforced ?? enforced)(agent)) return `Muster has not verified that ${agent === "claude" ? "Claude" : "Codex"}'s read-only limit holds on this computer, so it does not run Answer jobs here.`;
   return null;
 }
 

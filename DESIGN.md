@@ -148,7 +148,7 @@ components:
 - Rows are the list-row component. [A88, A89, A94]
 
 ## Outputs
-- Outputs uses a list on the left and the page on the right, in a frame with no scripts and no network. Agent pages sit on {colors.neutral} with {colors.surface} panels in either theme. Got it is the one main button. [A185, A186, A188]
+- Outputs uses a list on the left and the page on the right, in a frame with no scripts and no network. Pages follow Appearance: on {colors.neutral} with {colors.surface} panels in dark, on {colors.neutral-light} with {colors.surface-light} panels in light. Got it is the one main button. [A185, A186, A188, A191]
 
 ## Code
 - Code reads a result's diff: changed files in a list on the left, the picked file's changes on the right, as the Inbox lays out list and detail. Type is the body font; added and removed lines carry a + or − sign in success or danger, with no fill behind them. [A182, A183]

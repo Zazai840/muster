@@ -74,10 +74,22 @@ const CONTEXT_CAP = 2_000;
 const WORDS: Record<EndState, string> = { done: "Done", failed: "Failed", stopped: "Stopped", "needs-you": "Needs you" };
 const TONE: Record<EndState, string> = { done: "ok", failed: "bad", stopped: "muted", "needs-you": "warn" };
 
+/** Cuts each text to its fair part of `cap`: a short one keeps all it has and the rest share what it leaves, so no long section crowds a later one out. */
+function shares(texts: string[], cap: number): string[] {
+  const take = texts.map(() => 0);
+  let left = cap, n = texts.length;
+  for (const i of texts.map((_, i) => i).sort((a, b) => texts[a].length - texts[b].length)) {
+    take[i] = Math.min(texts[i].length, Math.floor(left / n--));
+    left -= take[i];
+  }
+  return texts.map((x, i) => x.slice(0, take[i]));
+}
+
 /** The page Muster writes when the agent sent none: a three-step track that ends in the job's state, then a few words. */
 function fallbackPage(t: Task, state: EndState): string {
-  // One cutoff for the body; the title, figure description and stats around it are small, so carried text keeps the whole body.
-  const r = (t.result?.trim() || plainText(t.output ?? "")).slice(0, WORDS_CAP);
+  // The report is read whole for its sections first (the Inbox reads it whole), then one budget shares WORDS_CAP among them; the title, figure description and stats around it are small, so carried text keeps the whole body.
+  const whole = t.result?.trim() || plainText(t.output ?? "");
+  const r = whole.slice(0, WORDS_CAP);
   // An Answer that delivered neither words nor a page says so; it is not "Answered".
   const empty = t.kind === "answer" && state === "done" && !r;
   const label = empty ? "No answer" : t.kind === "answer" && state === "done" ? "Answered" : t.kind === "propose" && state === "done" ? "Options ready" : state === "done" && !t.branch ? "Done, no files changed" : WORDS[state];
@@ -91,7 +103,9 @@ function fallbackPage(t: Task, state: EndState): string {
     .join("");
   const paras = (text: string) => text.split(/\n{2,}/).map((p) => `<p>${esc(p.replace(/^#+\s*/gm, "").trim())}</p>`).join("");
   // A change reads Why, What changed, Before and After of the change itself, then the checks apart, exactly as the Inbox does; an answer is plain words.
-  const sections = t.kind === "change" && f ? reportSections(r, t.goal, f.report.sides === undefined).filter(([, x]) => x) : [];
+  const found = t.kind === "change" && f ? reportSections(whole, t.goal, f.report.sides === undefined).filter(([, x]) => x) : [];
+  const kept = shares(found.map(([, x]) => x), WORDS_CAP);
+  const sections = found.map(([h], i) => [h, kept[i]] as const);
   const body = state === "failed" ? paras(`${(t.error || "The agent stopped.").slice(0, WORDS_CAP)} Ask again from the bar to retry.`)
     : state === "stopped" ? paras("You stopped this job before it finished.")
     : empty ? paras("The agent finished without giving an answer. Ask again from the bar to retry.")

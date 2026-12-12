@@ -47,37 +47,34 @@ const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\
 const GEOMETRY = /(?:^|[;\s])(?:width|height|r|rx|ry|d|points|x1|x2|y1|y2)\s*:/i;
 type Rules = { any: boolean; names: Set<string> };
 
-/** Splits at the separators that sit outside parentheses, so `:not(.a .b)` and `:is(.a, .b)` stay whole. */
-function topSplit(s: string, sep: RegExp): string[] {
-  const parts: string[] = [];
-  let depth = 0, cur = "";
-  for (const ch of s) {
-    if (ch === "(") depth++;
-    else if (ch === ")" && depth) depth--;
-    if (!depth && ch !== "(" && sep.test(ch)) { parts.push(cur); cur = ""; } else cur += ch;
-  }
-  parts.push(cur);
-  return parts;
-}
-
-/** The text outside every pair of parentheses. */
-const outside = (s: string) => { let d = 0, o = ""; for (const ch of s) { if (ch === "(") d++; else if (ch === ")" && d) d--; else if (!d) o += ch; } return o; };
-
 /**
- * Whether a nested selector can match the enclosing element itself: in some comma-separated part, the last compound has `&` outside parentheses or inside the arguments of `:is()` or `:where()` (read to a small depth).
- * `& .q` and `& > .q` only match descendants; `.legend:not(.a .b) .swatch` ends in a different element.
+ * Whether a nested selector can match the enclosing element itself: in some comma-separated part, the last compound has `&`, or an `:is()` / `:where()` whose own selector list can.
+ * `& .q` and `& > .q` only match descendants; `.legend:not(.a .b) .swatch` ends in a different element; `:not(&)` and `:has(&)` do not select the element itself.
+ * One pass: each character is read once, and arguments nested past depth 3 are skipped by counting parentheses, never by recursing.
  */
-function matchesSelf(sel: string, depth = 0): boolean {
-  return topSplit(sel, /,/).some((part) => {
-    const last = topSplit(part.trim(), /[\s>+~]/).filter(Boolean).at(-1) ?? "";
-    if (outside(last).includes("&")) return true;
-    return depth < 3 && [...last.matchAll(/:(?:is|where)\(/gi)].some((m) => {
-      let d = 1, i = m.index! + m[0].length;
-      const from = i;
-      for (; i < last.length && d; i++) d += last[i] === "(" ? 1 : last[i] === ")" ? -1 : 0;
-      return matchesSelf(last.slice(from, i - (d ? 0 : 1)), depth + 1);
-    });
-  });
+function matchesSelf(sel: string): boolean {
+  let i = 0;
+  const list = (depth: number): boolean => {
+    // `moved` is set by a combinator after a compound and takes effect at the next character of the selector, so trailing space leaves the last compound as it was.
+    let any = false, self = false, seen = false, moved = false, ident = "";
+    for (; i < sel.length; i++) {
+      const ch = sel[i];
+      if (ch === ")") return any || self;
+      if (/[\s>+~]/.test(ch)) { moved ||= seen; ident = ""; continue; }
+      if (moved && ch !== ",") { self = false; seen = false; }
+      moved = false;
+      if (ch === ",") { any ||= self; self = false; seen = false; ident = ""; }
+      else if (ch === "(") {
+        i++;
+        if (depth < 3) { const inner = list(depth + 1); if (/^(?:is|where)$/i.test(ident) && inner) self = true; }
+        else for (let d = 1; i < sel.length && d; i++) d += sel[i] === "(" ? 1 : sel[i] === ")" ? -1 : 0;
+        if (depth >= 3) i--;
+        seen = true; ident = "";
+      } else { seen = true; if (ch === "&") self = true; if (ch === ":") ident = ""; else if (/[\w-]/.test(ch)) ident += ch; }
+    }
+    return any || self;
+  };
+  return list(0);
 }
 
 /**

@@ -1155,7 +1155,7 @@ asked: How widely should Muster support read-only Answers in this release?
 shown: launch after local checks only (comparison); verified setups only (recommended); build and verify file protection on more setups first
 picked: Release sooner with verified setups only
 where: card review of MUST-38 (question 1)
-note: an Answer starts only where its read-only boundary is established first: Claude with an API key, no managed policy the Agent SDK can resolve and a policy it could read; Codex with an enforced sandbox (not Windows), no system configuration and an API key in CODEX_API_KEY. Everything else is refused with a visible reason and no agent starts. Codex's saved sign-in is no longer linked into the Answer home: a renewal under a lock Muster does not share with the person's own Codex session is the only risk a key does not have.
+note: an Answer starts only where Muster has verified its read-only boundary before it starts; anything else is refused with a visible reason and no agent starts. Claude needs an API key, no managed policy file or fragment and a clean SDK policy read, and Codex needs an API key in CODEX_API_KEY, no system configuration and not Windows, but these are minimums: a service can send Claude policy at start that nothing local can read, and Codex's own sandbox is its claim until a check sees it deny a write. No Claude or Codex setup is verified yet, so both refuse; a setup is added with a check that watches its boundary deny a write.
 
 ## A190 · outputs build · 2026-12-12
 asked: Should you be able to leave a note on a specific figure?
@@ -1170,3 +1170,10 @@ shown: keep output pages dark in both themes; match output pages to Appearance (
 picked: Match output pages to Appearance
 where: card review of MUST-38 (question 4)
 note: replaces the dark-only page in A188. The frame defines the palette as variables for the window's current theme ({colors.neutral} and {colors.surface} in dark; the light values in DESIGN.md), agents are told to use them, Muster's own page is drawn from them, and a change of Appearance draws the frames again. A page that fixes its own colours keeps them.
+
+## A192 · outputs build · 2026-12-12
+asked: How should Codex Answers treat a saved sign-in, which is renewed under a lock the person's own Codex session does not share with Muster?
+shown: link the saved sign-in as before; refuse Codex Answers unless renewals can coordinate (recommended)
+picked: Refuse Codex Answers unless renewals can coordinate
+where: card review of MUST-38 (question 2)
+note: Codex Answers need an API key in CODEX_API_KEY, which is never renewed. The saved sign-in is not linked or copied into the Answer home; a home that holds a sign-in file Muster did not put there is refused. The refusal is checked with disposable credentials only.

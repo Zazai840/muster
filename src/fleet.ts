@@ -150,8 +150,11 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         // Fail closed: an agent that cannot be held to read-only never starts an Answer.
         const refusal = await answerRefusal(run.agent, o.policy?.claude, o.policy?.codex, o.policy?.probe);
         if (refusal) throw new Error(refusal);
+        // A Stop that came during the check above fired before the agent could listen for it, so it is read here, and again once the space exists.
+        ac.signal.throwIfAborted();
         // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
         space = await provider.create(t.id, base, "-answer");
+        ac.signal.throwIfAborted();
         const dir = space.path;
         const chmod = (mode: string) => (process.platform === "win32" ? Promise.resolve() : exec("chmod", ["-R", mode, dir]));
         let r!: AgentResult;

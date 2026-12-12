@@ -439,13 +439,15 @@ function shownDoc(id, page) {
   if (kept && kept.key === key && kept.page === page && kept.light === light) return kept;
   const w = S.out.words[key];
   // The cleaned page may draw less than it says (a stylesheet can hide words), so the words stay readable under it, open when the page carries a stylesheet.
-  const alt = w ? `<details class="words"${S.out.open[key] ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
+  const alt = w ? `<details class="words" data-o="${id}"${S.out.open[key] ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
   const entry = { key, page, light, markup: esc(frameDocOf(page, light)), alt };
   docs.set(id, entry);
   const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
   for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);
   return entry;
 }
+// What the reader opened or closed is kept under the page's key, so a repaint (a change of Appearance, a refreshed state) builds the words as they left them.
+document.addEventListener("toggle", (e) => { const o = e.target.dataset?.o; if (o && e.target.classList.contains("words") && S.data) S.out.open[pageKey(Number(o))] = e.target.open; }, true);
 const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${shownDoc(id, page).markup}"></iframe>${shownDoc(id, page).alt}`;
 async function loadPage(id) {
   const key = pageKey(id);

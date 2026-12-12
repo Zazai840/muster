@@ -1,4 +1,4 @@
-import { test, type TestContext } from "node:test";
+import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,11 @@ import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { pageAndWords } from "../src/output.ts";
 import { plainText } from "../src/page.ts";
 import { fixtureRepo, fakeGithub } from "./helpers.ts";
+
+// The Codex Answer home is a fixed folder under the temp directory, so this file works under a temp directory of its own and never touches the one a real Answer uses.
+const ownTmp = mkdtempSync(join(tmpdir(), "muster-test-"));
+process.env.TMPDIR = ownTmp;
+after(() => rmSync(ownTmp, { recursive: true, force: true }));
 
 // Intent: A132 - the planner's answer splits a goal; an answer that cannot be used is refused, not guessed at.
 test("readPlan keeps jobs that name a known project and refuses anything else", () => {
@@ -78,7 +83,7 @@ test("an excluded setup refuses a served Answer before any Answer launch", async
 // Intent: finding validation-boundaries-not-exercised - every setup the release refuses is asked through the served Ask: the Planner and routing run, no Answer launch starts, and the person sees one failed output saying why.
 // A setup the release admits: an API key in the environment, a clean machine, a platform whose sandbox is enforced.
 const CLEAN = async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false as const } });
-const KEYED = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, platform: "linux" as const, resolve: CLEAN as any };
+const KEYED = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, platform: "linux" as const, resolve: CLEAN as any, enforced: () => true };
 
 async function refusedServed(t: TestContext, name: string, policy: FleetOptions["policy"] | undefined, expected: RegExp, agent: typeof fakeAgent = fakeAgent) {
   const roles: string[] = [];
@@ -122,6 +127,8 @@ for (const [label, name, policy, expected] of [
   ["Claude under a policy the SDK resolves from the service or the system", "claude", { claude: [], codex: [], probe: { ...KEYED, resolve: (async () => ({ effective: {}, provenance: {}, sources: [{ source: "managed", settings: {}, policyOrigin: "remote" }], machinePolicy: { didNotLoad: false } })) as any } }, /managed Claude policy applies/],
   ["Claude whose policy could not be read", "claude", { claude: [], codex: [], probe: { ...KEYED, resolve: (async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: ["registry"] } })) as any } }, /could not read the Claude policy/],
   ["Codex signed in with a saved file, not a key", "codex", { claude: [], codex: [], probe: { ...KEYED, env: {} } }, /CODEX_API_KEY/],
+  ["Claude with every local check clean but no verified boundary", "claude", { claude: [], codex: [], probe: { ...KEYED, enforced: undefined } }, /has not verified that Claude(?:'|&#39;)s read-only limit holds/],
+  ["Codex with every local check clean but no verified boundary", "codex", { claude: [], codex: [], probe: { ...KEYED, enforced: undefined } }, /has not verified that Codex(?:'|&#39;)s read-only limit holds/],
   ["Codex on Windows", "codex", { claude: [], codex: [], probe: { ...KEYED, platform: "win32" as const } }, /not verified on Windows/],
 ] as const) {
   test(`${label} refuses a served Answer before any launch`, async (t) => {

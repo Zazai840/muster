@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +13,11 @@ import { drawing, drawsSomething, drawsSurely, plainText } from "../src/page.ts"
 import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt, parseReport } from "../src/rigor.ts";
+
+// The Codex Answer home is a fixed folder under the temp directory, so this file works under a temp directory of its own and never touches the one a real Answer uses.
+const ownTmp = mkdtempSync(join(tmpdir(), "muster-test-"));
+process.env.TMPDIR = ownTmp;
+after(() => rmSync(ownTmp, { recursive: true, force: true }));
 
 const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 0" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "no testCommand in muster.json" }, report: { state: "ok", title: "feat: add a limiter", sides: true } });
 
@@ -159,6 +164,18 @@ test("the fallback carries the tail of an answer near the display limit", () => 
   assert.ok(out.carried.includes(tail), "a follow-up carries the tail");
 });
 
+// Intent: finding output-fallback-cutoff-mismatch - sections are read from the whole report before the display budget, so a long Why or report never hides Before and After, and the carried copy is the displayed text.
+test("a long Change report keeps Before and After and the carried copy matches the page", () => {
+  const long = "word ".repeat(30_000);
+  const report = (why: string) => `Title: feat: x\n## Intent\n${why}\n## What changed\n${long}\n## Before\nBEFOREMARK\n## After\nAFTERMARK\n## Verified\nCHECKSMARK\n## Risk\nlow\n## Not done\nnothing`;
+  for (const t of [task({ status: "done", finished_at: 5, facts: FACTS, result: report("People asked.") }), task({ status: "done", finished_at: 5, facts: FACTS, goal: `${"goal ".repeat(40_000)}GOALTAIL`, result: report("").replace("## Intent\n\n", "") })]) {
+    const out = pageAndWords(t)!;
+    for (const m of ["BEFOREMARK", "AFTERMARK", "CHECKSMARK"]) { assert.ok(out.html.includes(m), `the page shows ${m}`); assert.ok(out.carried.includes(m), `a follow-up carries ${m}`); }
+    assert.ok(out.carried.length <= 50_000 + 2_000, `carried ${out.carried.length}`);
+    assert.equal(out.carried, plainText(out.html).slice(0, 52_000), "what is carried is what the page shows");
+  }
+});
+
 // Intent: finding page-can-omit-answer - a report with neither After nor What changed says so in the fallback instead of leaving After out.
 test("the fallback page says when the report gave no After", () => {
   const page = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result: "Title: feat: x\n## Intent\nwhy" }))!;
@@ -208,6 +225,27 @@ test("a block that draws nothing keeps its words in the text", () => {
   const big = splitOutput(`<muster-output><p>${"word ".repeat(50_000)}</p></muster-output>`);
   assert.equal(big.page, null);
   assert.ok(big.text.startsWith("word word") && big.text.length > 200_000 - 1000, "an oversized page-only answer keeps its words");
+});
+
+// Intent: finding answer-stop-during-admission - a Stop that arrives while the policy is being read, before the agent could listen for it, ends the Answer without a launch.
+test("a Stop during the Answer's policy check starts no agent", async () => {
+  const fx = fixtureRepo([]);
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  const run = store.createRoutedRun("claude", 1, base, [{ goal: "show how it reads", kind: "answer", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  const [id] = store.tasks(run).map((t) => t.id);
+  const launched: string[] = [];
+  const agent: Agent = async (c) => { launched.push(c.role ?? "none"); return fakeAgent(c); };
+  // The policy read finishes only after the Stop has been requested and the fleet's own poll has fired its abort.
+  const resolve = (async () => {
+    while (!store.task(id)!.kill_requested) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 400));
+    return { effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false } };
+  }) as any;
+  setTimeout(() => killTask(store, id), 150);
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } }, policy: { claude: [], codex: [], probe: { env: { ANTHROPIC_API_KEY: "k" }, platform: "linux", resolve, enforced: () => true } } });
+  assert.deepEqual(launched, [], "no agent started");
+  assert.equal(store.task(id)!.status, "killed");
 });
 
 // Intent: the goal - every end state of a real job, reached through the fleet, yields exactly one output that draws something.
@@ -436,9 +474,19 @@ test("reading a deeply nested or huge page stays fast", () => {
     ["<style>.p{@media (min-width:1px){.q{width:9px}}}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>.p{:is(&){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", true, false],
     ["<style>.p{.legend:is(&, .b) .swatch{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    // Intent: finding output-nested-geometry-context - a reference to the shape inside a negation or a relation selects something else, so a lone shape is still blank.
+    ["<style>.p{:not(:is(&)){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{:not(&){width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{:has(:is(&)){width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{:is(:not(&)){width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{:is(:is(&, .z)){width:9px}}</style><svg><rect class='p'/></svg>", true, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
   assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
+  // Intent: finding output-nested-selector-work - one very long selector of nested functions is read once.
+  const longSel = `.p{${":is(".repeat(20_000)}&${")".repeat(20_000)}{width:9px}}`;
+  assert.equal(drawsSomething(`<style>${longSel}</style><svg><rect class='p'/></svg>`), false, "arguments past the depth cap are not credited");
+  assert.equal(drawsSomething(`<style>.p{${".a:is(.b,".repeat(5_000)}&${")".repeat(5_000)}{width:9px}}</style><svg><rect class='p'/></svg>`), false);
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });
 
@@ -536,9 +584,14 @@ test("an Answer is refused where its read-only boundary cannot be established", 
   const write = (name: string, body: string) => (writeFileSync(join(dir, name), body), join(dir, name));
   const none = [join(dir, "none.json")];
   const clean = async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false as const } });
-  const keyed = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, platform: "linux" as const, resolve: clean as any };
+  const keyed = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, platform: "linux" as const, resolve: clean as any, enforced: () => true };
   assert.equal(await answerRefusal("claude", none, none, keyed), null);
   assert.equal(await answerRefusal("codex", none, none, keyed), null);
+  // Intent: finding answer-space-not-read-only - every local check passing is not a verified boundary; without one, and by default, a real adapter is refused.
+  for (const [a, w] of [["claude", "Claude"], ["codex", "Codex"]] as const) {
+    assert.match((await answerRefusal(a, none, none, { ...keyed, enforced: undefined }))!, new RegExp(`has not verified that ${w}'s read-only limit holds`));
+    assert.match((await answerRefusal(a, none, none, { ...keyed, enforced: (x) => x !== a }))!, /has not verified/, "verified for the other agent only");
+  }
   assert.equal(await answerRefusal("fake", none, none, { env: {} }), null, "the test agent is not an adapter");
   assert.match((await answerRefusal("claude", [write("ok.json", '{"model":"x"}')], none, keyed))!, /managed Claude policy/);
   const frag = join(dir, "managed-settings.d");

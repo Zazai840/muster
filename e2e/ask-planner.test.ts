@@ -126,6 +126,30 @@ test("output pages follow the window's Appearance", async (t) => {
   store.close();
 });
 
+// Intent: finding output-appearance-keeps-reading-state - an Answer under the bar follows Appearance too, and words the reader opened stay open (and closed ones closed) when the palette changes, on the bar and on Outputs.
+test("a change of Appearance repaints the Answer under the bar and keeps the words as the reader left them", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url, { scheme: "dark" });
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out iframe").waitFor();
+  const bg = () => page.frameLocator("#ask-out iframe").locator("body").evaluate((b) => getComputedStyle(b).backgroundColor);
+  const waitBg = async (want: string) => { for (let i = 0; i < 50 && (await bg()) !== want; i++) await new Promise((ok) => setTimeout(ok, 100)); assert.equal(await bg(), want); };
+  await waitBg("rgb(28, 28, 30)");
+  const words = page.locator("#ask-out details.words");
+  assert.equal(await words.getAttribute("open"), null, "the words start closed");
+  await words.locator("summary").click();
+  // The browser reports a toggle a moment after the click; the repaint follows only once it has.
+  await page.waitForFunction(() => document.querySelector("#ask-out details.words")?.open === true && Object.values(S.out.open).includes(true));
+  await page.emulateMedia({ colorScheme: "light" });
+  await waitBg("rgb(229, 229, 234)");
+  assert.equal(await page.locator("#ask-out details.words").getAttribute("open"), "", "words the reader opened stay open");
+  await page.locator("#ask-out details.words summary").click();
+  await page.waitForFunction(() => Object.values(S.out.open).every((v) => v === false));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await waitBg("rgb(28, 28, 30)");
+  assert.equal(await page.locator("#ask-out details.words").getAttribute("open"), null, "words the reader closed stay closed");
+});
+
 // Intent: DESIGN.md - light mode and the narrow window pass the same accessibility audit on Outputs, with the buttons in view.
 test("Outputs passes the accessibility audit in light mode at 880 px", async (t) => {
   const s = await served(t);
