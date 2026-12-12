@@ -114,7 +114,12 @@ async function checkOutputFrame() {
   // srcdoc wins over src, so it goes first: what is tried is a real navigation of the frame to the service.
   await js("(() => { const f = document.querySelector('iframe.outframe'); f.removeAttribute('srcdoc'); f.src = location.origin + '/api/state'; })()");
   await sleep(800);
-  const urls = win.webContents.mainFrame.frames.map((f) => f.url);
+  // A slow computer has no child frame for a moment while the blocked navigation settles; an empty list is not an answer.
+  let urls = [];
+  for (let i = 0; i < 50 && !urls.length; i++) {
+    urls = win.webContents.mainFrame.frames.map((f) => f.url);
+    if (!urls.length) await sleep(100);
+  }
   if (!urls.length || urls.some((u) => !/^about:(srcdoc|blank)$/.test(u))) throw new Error(`the output frame left its page: ${urls.join(", ")}`);
 }
 
