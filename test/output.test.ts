@@ -832,6 +832,25 @@ test("an Answer's program cannot reach a service on this computer, though it ask
   }
 });
 
+// Intent: the finding "answer-boundary-only-direct-writes" - the network beyond HTTPS is refused, not only loopback. 192.0.2.1 is a documentation address nothing answers on, so only the
+// kernel's refusal (EPERM) can end the attempt at once; without the rule it hangs until the timeout.
+test("an Answer's program cannot connect to a non-HTTPS port on another address", MAC, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "muster-space-"));
+  try {
+    const connect = `const c=require("net").connect(80,"192.0.2.1");c.on("connect",()=>process.exit(0)).on("error",(e)=>{console.log(e.code);process.exit(3)});setTimeout(()=>{console.log("TIMEOUT");process.exit(4)},3000)`;
+    let seen: { code: number | null; stderr: string } = { code: -1, stderr: "" };
+    const query = async function* (a: { options: Record<string, any> }) {
+      seen = await sh(process.execPath, ["-e", connect], a.options);
+      yield { type: "result", subtype: "success", result: "done" };
+    };
+    await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
+    assert.equal(seen.code, 3);
+    assert.equal(seen.stderr.trim(), "EPERM", "the program's own report of what its connection got");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an Answer's program cannot change tracked, ignored or shared Git state, and the kernel says so", MAC, async () => {
   const fx = fixtureRepo([], { "tracked.txt": "original\n", ".gitignore": "ignored.log\n" });
   writeFileSync(join(fx.dir, "ignored.log"), "original\n");
