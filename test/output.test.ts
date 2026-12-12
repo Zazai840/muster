@@ -14,7 +14,7 @@ import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt, parseReport } from "../src/rigor.ts";
 
-const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 0" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "no testCommand in muster.json" }, report: { state: "ok", title: "feat: add a limiter" } });
+const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 0" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "no testCommand in muster.json" }, report: { state: "ok", title: "feat: add a limiter", sides: true } });
 
 const task = (over: Partial<Task>): Task => ({
   id: 1, run_id: 1, goal: "add a limiter", level: "default", facts: null, status: "pending", branch: null, attempt: 1, cost_usd: null, input_tokens: null, output_tokens: null,
@@ -99,9 +99,15 @@ test("a flagged Change shows the Inbox's reason on its output", () => {
 test("a Change's fallback page shows Before and After and keeps the checks apart", () => {
   const result = "Title: feat: x\n## Intent\nPeople asked.\n## What changed\nAdds f.\n## Before\nNothing.\n## Verified\nRan the gate.\n## Risk\nlow\n## Not done\nnothing";
   const page = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result }))!;
-  for (const [head, said] of [["Why", "People asked."], ["Before", "Nothing."], ["After", "Adds f."], ["Checks", "Ran the gate."]]) assert.match(page, new RegExp(`<h2>${head}</h2><p>${said.replace(".", "\\.")}</p>`));
+  for (const [head, said] of [["Why", "People asked."], ["What changed", "Adds f."], ["Before", "Nothing."], ["After", "The report did not say how it is now."], ["Checks", "Ran the gate."]]) assert.match(page, new RegExp(`<h2>${head}</h2><p>${said.replace(".", "\\.")}</p>`));
   const none = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result: result.replace("## Before\nNothing.\n", "") }))!;
   assert.match(none, /<h2>Before<\/h2><p>The report did not say how it was before\./);
+  const withAfter = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result: result.replace("## Verified", "## After\nIt limits.\n## Verified") }))!;
+  assert.match(withAfter, /<h2>After<\/h2><p>It limits\.<\/p><h2>Checks<\/h2><p>Ran the gate\./);
+  // A report saved before Before and After were asked for keeps its Verified under After and names no missing Before.
+  const legacy = pageFor(task({ status: "done", finished_at: 5, facts: FACTS.replace(',"sides":true', ""), result: result.replace("## Before\nNothing.\n", "") }))!;
+  assert.match(legacy, /<h2>After<\/h2><p>Ran the gate\.<\/p>/);
+  assert.doesNotMatch(legacy, /<h2>Before<\/h2>|<h2>Checks<\/h2>/);
 });
 
 // Intent: finding output-exposes-merge-diagnostics - a returned merge's own words never reach Outputs.
@@ -344,6 +350,15 @@ test("a page that draws nothing visible is not a page", () => {
   const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>", "<svg><use href='#missing'/></svg>", "<svg><defs><symbol id='a'><circle r='5'/></symbol></defs></svg>"];
   const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>", "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>", "<svg><defs><g id=\"a\"><path d='M0 0L9 9'/></g></defs><use xlink:href=\"#a\"/></svg>"];
   for (const h of nothing) assert.equal(drawsSomething(h), false, h);
+  for (const h of something) assert.equal(drawsSomething(h), true, h);
+  // Geometry a stylesheet gives a shape by its id (or class) is the browser's to apply; a shape with nothing selecting it has none.
+  assert.equal(drawsSomething("<style>#d{width:40px;height:40px}</style><svg><rect id='d'/></svg>"), true);
+  assert.equal(drawsSomething("<svg><rect/></svg>"), false);
+  // A quoted ">" or "<" in an attribute is part of its value: the label stays whole and nothing of it leaks into the words.
+  const quoted = "<svg role='img' aria-label=\"Ask > Plan, and a < b\"><rect width='4' height='4'/></svg><p>after</p>";
+  assert.equal(plainText(quoted), "Ask > Plan, and a < b after");
+  assert.equal(plainText("<svg aria-label='x < y and z > w'><rect width='4' height='4'/></svg>"), "x < y and z > w", "a label with both brackets is not read as a tag");
+  assert.equal(drawsSomething(quoted), true);
   // A stylesheet rule may or may not win the cascade; that is the browser's to say. Such a page is kept, with its words.
   assert.equal(drawsSomething("<style>.x{display:none}</style><p class='x'>secret</p>"), true);
   assert.equal(splitOutput("<muster-output><canvas></canvas></muster-output>\nAnswer: 4").page, null);
@@ -359,8 +374,10 @@ test("reading a deeply nested or huge page stays fast", () => {
   assert.match(plainText(deep), /x/);
   plainText("<i>".repeat(60_000) + "</b>".repeat(60_000));
   // Unfinished tags, comments and attributes are each read once, never rescanned from every start.
-  for (const bad of ["<a ".repeat(150_000), "<!-- ".repeat(100_000), "<a b='".repeat(80_000)]) plainText(bad), drawsSomething(bad);
+  for (const bad of ["<a ".repeat(150_000), "<!-- ".repeat(100_000), "<a b='".repeat(80_000), "<a b=\">".repeat(100_000), "<a b=\">x".repeat(50_000) + "<a b='>"]) plainText(bad), drawsSomething(bad);
   plainText("<p>" + "word ".repeat(2_000_000) + "</p>");
+  // A message of unfinished page openings is searched once for its block, not from every opening.
+  assert.equal(splitOutput("<muster-output>".repeat(150_000)).page, null);
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });
 
@@ -483,6 +500,14 @@ test("a Codex Answer gets a scratch home with only the sign-in", async () => {
     writeFileSync(join(mine, "config.toml"), "[mcp_servers.x]\n");
     await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /holds config\.toml/);
     rmSync(join(mine, "config.toml"));
+    // A regular file where the link belongs is a credential Muster did not place, whether or not the real sign-in exists.
+    rmSync(join(mine, "auth.json"));
+    writeFileSync(join(mine, "auth.json"), '{"planted":true}');
+    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not a link/);
+    rmSync(join(home, "auth.json"));
+    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not a link/);
+    assert.equal(readFileSync(join(mine, "auth.json"), "utf8"), '{"planted":true}', "the unexpected file is left for the person to see, not overwritten or used");
+    rmSync(join(mine, "auth.json"));
     chmodSync(mine, 0o755);
     await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not private/);
   } finally {

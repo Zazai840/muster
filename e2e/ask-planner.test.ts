@@ -400,6 +400,61 @@ test("each of many outputs is prepared once however often the window redraws", a
   store.close();
 });
 
+// Intent: finding page-can-omit-answer - a figure whose size comes from the page's own stylesheet (by id) is drawn with that size on the bar and on Outputs, and its words stay readable on both.
+test("a styled figure is drawn at its stylesheet's size, with readable words, under the bar and on Outputs", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "show me the STYLED figure");
+  await page.getByRole("button", { name: "web" }).click();
+  await page.locator("[data-pick-go]").click();
+  const sizeIn = async (sel: string) => {
+    const box = await page.frameLocator(sel).locator("rect#box").boundingBox();
+    return box && Math.round(box.width);
+  };
+  await page.locator("iframe.askframe").waitFor();
+  await page.frameLocator("iframe.askframe").locator("rect#box").waitFor();
+  assert.equal(await sizeIn("iframe.askframe"), 120, "the bar draws the stylesheet's width");
+  const readable = async (scope: string) => {
+    const words = page.locator(`${scope} details.words`);
+    assert.equal(await words.getAttribute("open"), "", `${scope}: a page with its own styles shows its words open`);
+    const text = await page.locator(`${scope} .textalt`).innerText();
+    assert.match(text, /Ask leads to Plan/, "the figure's own meaning");
+    assert.match(text, /The figure shows Ask leading to Plan\./, "the agent's written words");
+  };
+  await readable("#ask-out");
+  await page.locator("#ask-out a").click();
+  await page.frameLocator("iframe.outframe").locator("rect#box").waitFor();
+  assert.equal(await sizeIn("iframe.outframe"), 120, "Outputs draws the same width");
+  await readable("#o-frame");
+});
+
+// Intent: finding output-actions-start-duplicate-jobs - a follow-up answered late on one output never clears or overwrites what is typed on another, and its message stays with its own output.
+test("a follow-up sent from one output does not disturb the draft on another", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", [0, 1].map((n) => ({ goal: `show ${n}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  store.tasks(run).forEach((x, n) => store.update(x.id, { status: "done", finished_at: 10 - n, result: `answer ${n}`, output: `<h1>Output ${n}</h1>` }));
+  const page = await open(s.url, { hash: "#outputs" });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route("**/api/outputs/follow-up", async (r) => { await gate; await r.continue(); });
+  await page.getByRole("option", { name: /show 0/ }).waitFor();
+  await page.getByRole("button", { name: "Ask a follow-up" }).click();
+  await page.locator("#ofollow").fill("question for zero");
+  await page.getByRole("button", { name: "Ask a follow-up" }).click();
+  // The first request is still pending: the person moves to the other output and starts typing there.
+  await page.getByRole("option", { name: /show 1/ }).click();
+  await page.getByRole("button", { name: "Ask a follow-up" }).click();
+  await page.locator("#ofollow").fill("question for one");
+  release();
+  await page.getByRole("option", { name: /show 0/ }).click();
+  await page.getByText("Asked. The answer will appear here.").waitFor();
+  await page.getByRole("option", { name: /show 1/ }).click();
+  assert.equal(await page.locator("#ofollow").inputValue(), "question for one", "the draft on the other output survived");
+  assert.equal(await page.getByText("Asked. The answer will appear here.").count(), 0, "the message belongs to the first output");
+  store.close();
+});
+
 // Intent: finding output-actions-start-duplicate-jobs - pressing Save as a doc twice before the answer comes back starts one job, and both actions are unavailable meanwhile.
 test("a repeated press on an output action starts one job", async (t) => {
   const s = await served(t);
@@ -441,5 +496,7 @@ test("a decided result's page is drawn again with its new state", async (t) => {
   await page.waitForFunction(() => /dropped/.test(document.querySelector("#o-head")?.textContent ?? ""));
   await page.waitForFunction(() => /then Done/.test(document.querySelector("iframe.outframe")?.getAttribute("srcdoc") ?? ""));
   assert.match((await track())!, /then Done/);
+  // The page kept for the earlier state is gone: one page and one set of words per job.
+  assert.deepEqual(await page.evaluate((i) => [Object.keys(S.out.pages), Object.keys(S.out.words)].map((k) => k.filter((x) => x.startsWith(`${i}|`)).length), id), [1, 1]);
   store.close();
 });

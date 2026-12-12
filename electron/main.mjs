@@ -1,7 +1,7 @@
 // The window. The team lives in `muster serve`, a separate process this file starts once and never stops,
 // so closing or quitting the window leaves the team running.
 import { app, BrowserWindow, Notification } from "electron";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, existsSync, mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ const smoke = process.argv.includes("--smoke");
 if (smoke) process.env.MUSTER_HOME = mkdtempSync(join(tmpdir(), "muster-smoke-"));
 const home = process.env.MUSTER_HOME || join(homedir(), ".muster");
 const root = join(import.meta.dirname, "..");
+// The launch check needs a finished output to look at, in its own disposable home.
+if (smoke && spawnSync("node", [join(root, "electron", "smoke-seed.ts")], { env: process.env, cwd: root }).status !== 0) throw new Error("the launch check could not prepare its output");
 const serveFile = join(home, "serve.json");
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -84,6 +86,26 @@ async function listen() {
   }
 }
 
+// The launch check's look at a real Outputs frame: it is sealed, carries nothing that runs or leads away, and a navigation attempt leaves it on its own page.
+async function checkOutputFrame() {
+  const js = (code) => win.webContents.executeJavaScript(code);
+  await js("location.hash = '#outputs'");
+  let frame = null;
+  for (let i = 0; i < 50 && !frame; i++) {
+    frame = await js("(() => { const f = document.querySelector('iframe.outframe'); return f && f.srcdoc ? { sandbox: f.getAttribute('sandbox'), srcdoc: f.srcdoc } : null; })()");
+    if (!frame) await sleep(100);
+  }
+  if (!frame) throw new Error("the Outputs screen never showed an output frame");
+  if (frame.sandbox !== "") throw new Error(`the output frame is not sealed (sandbox=${JSON.stringify(frame.sandbox)})`);
+  if (!frame.srcdoc.includes("Smoke output") || !frame.srcdoc.includes("<rect")) throw new Error("the output frame lost the figure it was given");
+  if (/<script|href=["']?http|<a\b/i.test(frame.srcdoc)) throw new Error("the output frame still carries a script or a link");
+  // srcdoc wins over src, so it goes first: what is tried is a real navigation of the frame to the service.
+  await js("(() => { const f = document.querySelector('iframe.outframe'); f.removeAttribute('srcdoc'); f.src = location.origin + '/api/state'; })()");
+  await sleep(800);
+  const urls = win.webContents.mainFrame.frames.map((f) => f.url);
+  if (!urls.length || urls.some((u) => !/^about:(srcdoc|blank)$/.test(u))) throw new Error(`the output frame left its page: ${urls.join(", ")}`);
+}
+
 app.whenReady().then(async () => {
   svc = await ensureServe();
   openWindow();
@@ -93,7 +115,8 @@ app.whenReady().then(async () => {
       for (let i = 0; i < 100; i++) {
         const h = await win.webContents.executeJavaScript("document.querySelector('main h1')?.textContent").catch(() => null);
         if (h === "Inbox") {
-          console.log("SMOKE OK: window shows Inbox");
+          await checkOutputFrame();
+          console.log("SMOKE OK: window shows Inbox and a sealed Output frame that cannot leave its page");
           process.kill(svc.pid);
           return app.exit(0);
         }

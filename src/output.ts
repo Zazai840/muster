@@ -1,6 +1,6 @@
 import { activeMerge, type Kind, type Task } from "./db.ts";
 import type { Facts } from "./checks.ts";
-import { flagFor, section } from "./inbox.ts";
+import { flagFor, reportSections } from "./inbox.ts";
 
 import { drawsSomething, plainText } from "./page.ts";
 
@@ -87,8 +87,8 @@ function fallbackPage(t: Task, state: EndState): string {
     .map(([k, v]) => `<div class="stat"><b>${esc(v)}</b><span>${k}</span></div>`)
     .join("");
   const paras = (text: string) => text.slice(0, WORDS_CAP).split(/\n{2,}/).map((p) => `<p>${esc(p.replace(/^#+\s*/gm, "").trim())}</p>`).join("");
-  // A change reads Why, then Before and After of the change itself, then the checks apart; an answer is plain words.
-  const sections = t.kind === "change" && f ? ([["Why", section(r, "Intent") || t.goal], ["Before", section(r, "Before") || "The report did not say how it was before."], ["After", section(r, "After") || section(r, "What changed") || "The report did not say how it is now."], ["Checks", section(r, "Verified")]] as const).filter(([, x]) => x) : [];
+  // A change reads Why, What changed, Before and After of the change itself, then the checks apart, exactly as the Inbox does; an answer is plain words.
+  const sections = t.kind === "change" && f ? reportSections(r, t.goal, f.report.sides === undefined).filter(([, x]) => x) : [];
   const body = state === "failed" ? paras(`${t.error || "The agent stopped."} Ask again from the bar to retry.`)
     : state === "stopped" ? paras("You stopped this job before it finished.")
     : empty ? paras("The agent finished without giving an answer. Ask again from the bar to retry.")

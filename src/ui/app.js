@@ -6,7 +6,7 @@ const main = $("#main");
 
 const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
   pp: { sel: null, pick: {}, ver: "new", mode: "notes", screen: {}, compose: null, text: "", draft: {}, ask: null, errors: {} },
-  out: { sel: null, pages: {}, words: {}, asking: null, text: "", msg: null, errors: {}, last: {}, sending: new Set() },
+  out: { sel: null, pages: {}, words: {}, by: {}, errors: {}, last: {}, sending: new Set() },
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 const KIND = { answer: "Answer", change: "Change", propose: "Propose" };
@@ -419,27 +419,25 @@ function sanitize(html) {
   }
   return t.innerHTML;
 }
-// Cleaning and escaping a page walks all of it, so the finished frame markup is kept once per job and reused while that job's page is the same string; jobs no longer listed are dropped.
+// Cleaning and escaping a page walks all of it, and so does escaping its words, so the finished display (frame markup and the readable words) is prepared once per job and
+// per current page key, and reused by both frames. A job's entry is replaced when its key changes and dropped when the job is no longer listed.
 const docs = new Map();
-const frameMarkup = (id, page) => {
-  const kept = docs.get(id);
-  if (kept && kept.page === page) return kept.markup;
-  const markup = esc(frameDocOf(page));
-  docs.set(id, { page, markup });
-  const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
-  for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);
-  return markup;
-};
 const frameDocOf = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
-const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${frameMarkup(id, page)}"></iframe>`;
-
 // A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
 const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
-// The answer's words stay readable under its frame: the cleaned page may draw less than it says (a stylesheet can hide words), so the frame is never the only way to read it.
-const textAlt = (id) => {
-  const key = pageKey(id), w = S.out.words[key];
-  return w ? `<details class="words"${/<style\b/i.test(S.out.pages[key] ?? "") ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
-};
+function shownDoc(id, page) {
+  const key = pageKey(id), kept = docs.get(id);
+  if (kept && kept.key === key && kept.page === page) return kept;
+  const w = S.out.words[key];
+  // The cleaned page may draw less than it says (a stylesheet can hide words), so the words stay readable under it, open when the page carries a stylesheet.
+  const alt = w ? `<details class="words"${/<style\b/i.test(page) ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
+  const entry = { key, page, markup: esc(frameDocOf(page)), alt };
+  docs.set(id, entry);
+  const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
+  for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);
+  return entry;
+}
+const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${shownDoc(id, page).markup}"></iframe>${shownDoc(id, page).alt}`;
 async function loadPage(id) {
   const key = pageKey(id);
   if (S.out.pages[key] !== undefined) return;
@@ -447,6 +445,8 @@ async function loadPage(id) {
   const r = await fetch(`/api/output?id=${id}`).then((x) => x.json()).catch(() => ({ error: "offline" }));
   S.out.words[key] = r.words ?? "";
   S.out.pages[key] = r.html ?? { error: r.error };
+  // Entries kept under an earlier state or note of the same job are superseded.
+  for (const k of Object.keys(S.out.pages)) if (k !== key && k.startsWith(`${id}|`)) { delete S.out.pages[k]; delete S.out.words[k]; }
   if (S.ask.watch) renderAsk();
   if (screen() === "outputs") render();
 }
@@ -482,22 +482,23 @@ function renderOutputs() {
   patch("o-head", `<h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${cur.note ? `<p class="verdict ${cur.state}" role="status">${esc(cur.note)}</p>` : ""}`);
   const page = o.pages[pageKey(cur.id)];
   // Muster's own note is above the frame, so what the agent drew can never read as the verdict.
-  patch("o-frame", typeof page === "string" ? frameFor(cur.id, cur.title, page) + textAlt(cur.id)
+  patch("o-frame", typeof page === "string" ? frameFor(cur.id, cur.title, page)
     : page ? `<p class="err" role="alert">The page couldn't be loaded.</p><div class="actions"><button class="glass" data-oact="reload"${dis}>Try again</button></div>`
     : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`);
-  const asking = o.asking === cur.id;
-  const follow = asking ? `<div class="note"><label for="ofollow">What do you want to know next?</label><textarea id="ofollow" rows="3">${esc(o.text)}</textarea></div>` : "";
+  const mine = draft(cur.id);
+  const asking = mine.asking;
+  const follow = asking ? `<div class="note"><label for="ofollow">What do you want to know next?</label><textarea id="ofollow" rows="3">${esc(mine.text)}</textarea></div>` : "";
   const err = o.errors[cur.id] ? `<p class="err" role="alert">${esc(o.errors[cur.id])}</p>` : "";
-  const msg = o.msg ? `<p class="muted" role="status">${esc(o.msg)}</p>` : "";
+  const msg = mine.msg ? `<p class="muted" role="status">${esc(mine.msg)}</p>` : "";
   // The foot holds the follow-up box; it is rebuilt only when its words change, never while the person types.
   patch("o-foot", `${follow}${msg}<div class="actions"><button class="glass main" data-oact="seen"${dis}>Got it</button><button class="glass" data-oact="${asking ? "follow-yes" : "follow"}"${dis}${busy}>Ask a follow-up</button>${cur.kind === "answer" && cur.state === "done" ? `<button class="glass" data-oact="doc"${dis}${busy}>Save as a doc</button>` : ""}${cur.proposal ? `<button class="glass" data-oact="options"${dis}>Open the options</button>` : ""}</div>${err}`);
 }
 
+// What the person is typing, and the feedback of an action, belong to the output they were made on: another output's draft or message is never touched by it.
+const draft = (id) => (S.out.by[id] ??= { asking: false, text: "", msg: null });
 function pickOutput(id) {
   const o = S.out;
   o.sel = id;
-  o.asking = null;
-  o.msg = null;
   if (typeof o.pages[pageKey(id)] === "object" && o.pages[pageKey(id)]) delete o.pages[pageKey(id)];
   if (location.hash.startsWith("#outputs/")) location.hash = "#outputs";
   render();
@@ -508,11 +509,12 @@ async function outputAct(act) {
   const o = S.out;
   const id = o.sel;
   if (o.sending.has(id)) return;
-  o.msg = null;
+  const mine = draft(id);
+  mine.msg = null;
   delete o.errors[id];
   if (act === "options") { const p = S.data.outputs.find((x) => x.id === id)?.proposal; if (p) { S.pp.sel = p; location.hash = "#proposals"; } return; }
   if (act === "reload") { delete o.pages[pageKey(id)]; render(); return; }
-  if (act === "follow") { o.asking = id; o.text = ""; render(); $("#ofollow")?.focus(); return; }
+  if (act === "follow") { mine.asking = true; mine.text = ""; render(); $("#ofollow")?.focus(); return; }
   if (S.offline) return;
   let r;
   if (act === "seen") {
@@ -525,10 +527,10 @@ async function outputAct(act) {
   } else {
     // One press starts one job: both actions stay disabled, with their feedback beside this output, until the answer comes back.
     o.sending.add(id);
-    o.msg = "Sending...";
+    mine.msg = "Sending...";
     render();
-    try { r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: act === "doc" ? "" : o.text }); } finally { o.sending.delete(id); o.msg = null; }
-    if (r?.ok) { o.asking = null; o.text = ""; o.msg = act === "doc" ? "Saving it as a doc. The result will reach the Inbox." : "Asked. The answer will appear here."; }
+    try { r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: act === "doc" ? "" : mine.text }); } finally { o.sending.delete(id); mine.msg = null; }
+    if (r?.ok) { mine.asking = false; mine.text = ""; mine.msg = act === "doc" ? "Saving it as a doc. The result will reach the Inbox." : "Asked. The answer will appear here."; }
   }
   if (r?.error) o.errors[id] = r.error;
   render();
@@ -547,7 +549,7 @@ main.addEventListener("keydown", (e) => {
   const next = ids[ids.indexOf(Number(row.dataset.okey)) + (e.key === "ArrowDown" ? 1 : -1)];
   if (next !== undefined) pickOutput(next);
 });
-main.addEventListener("input", (e) => { if (e.target.id === "ofollow") S.out.text = e.target.value; });
+main.addEventListener("input", (e) => { if (e.target.id === "ofollow") draft(S.out.sel).text = e.target.value; });
 
 // ---- ask bar ----
 const askIn = $("#ask-text");
@@ -588,7 +590,7 @@ function renderAsk() {
     answers.forEach((x) => {
       loadPage(x.id);
       const page = S.out.pages[pageKey(x.id)];
-      const html = typeof page === "string" ? frameFor(x.id, x.title, page, "askframe") + textAlt(x.id)
+      const html = typeof page === "string" ? frameFor(x.id, x.title, page, "askframe")
         : page ? `<p class="err" role="alert">The answer couldn't be loaded.</p><div class="actions"><button type="button" class="glass" data-ask-retry="${x.id}">Try again</button></div>`
         : `<div role="status" aria-label="Loading"><div class="skel-row"></div></div>`;
       // A slot is never moved once placed (moving a frame reloads it): a new answer goes after those already there.

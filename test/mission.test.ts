@@ -198,6 +198,23 @@ test("both follow-up actions carry bounded visible content and only the original
   }
 });
 
+// Intent: finding follow-up-drops-page - the server cannot tell what a page's own stylesheet hides, so a page with one is carried as words in its markup, never as what it shows.
+test("a follow-up does not call a stylesheet page's words what it shows", async (t) => {
+  const { store, call, until } = await serving(t);
+  const run = store.createRoutedRun("fake", 2, "", ["<p>Plain page words</p>", "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><svg><rect class='a'/></svg>"].map((output) => ({ goal: output, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [plain, styled] = store.tasks(run);
+  store.update(plain.id, { status: "done", finished_at: 5, result: "", output: "<p>Plain page words</p>" });
+  store.update(styled.id, { status: "done", finished_at: 5, result: "", output: "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><svg><rect class='a'/></svg>" });
+  let n = 1;
+  for (const [id, expect, refuse] of [[plain.id, /What the page shows:\nPlain page words/, /may hide/], [styled.id, /Words in the page \(its own styles may hide some of them[^)]*\):\n[^]*Maybe hidden/, /What the page shows/]] as const) {
+    await call("/api/outputs/follow-up", { id, kind: "answer", text: "more" });
+    await until((s) => s.team.length >= ++n);
+    const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+    assert.match(goal, expect);
+    assert.doesNotMatch(goal, refuse);
+  }
+});
+
 // Intent: finding follow-up-drops-page - a chain of follow-ups keeps the person's saved original request, never free text a result or the Planner wrote, and never stacks earlier references.
 test("a chain of follow-ups carries the saved original request and one reference", async (t) => {
   const { store, call, until } = await serving(t);

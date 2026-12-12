@@ -171,7 +171,7 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   const drawn = plainText(t.output ?? "");
   const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
   const origin = (t.origin ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal).replace(/\s+/g, " ").slice(0, 2000);
-  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `What the page shows:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `${/<style\b/i.test(t.output ?? "") ? "Words in the page (its own styles may hide some of them, and Muster cannot tell which)" : "What the page shows"}:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
   const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" }, origin: origin || undefined };
   const mission = d.store.addMission(ask, [job], d.agentName);

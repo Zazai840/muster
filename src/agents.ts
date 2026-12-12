@@ -87,6 +87,8 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
       writeFileSync(goal.includes("SNEAKLOG") ? `${cwd}/x.log` : `${cwd}/README.md`, "changed\n");
     }
     if (goal.includes("NOANSWER")) return { summary: "", costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+    // STYLED draws a figure whose size comes from the page's own stylesheet, selected by id, with words outside the page.
+    if (goal.includes("STYLED")) return { summary: `<muster-output><style>#box{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect id="box"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     const page = `<muster-output><h1>How Muster works</h1><svg viewBox="0 0 280 44" width="100%" role="img" aria-label="Ask, then plan, then the team works in spaces, then an output"><rect x="2" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="31" y="26" text-anchor="middle" fill="#fff">Ask</text><path d="M62 22h14" stroke="#30D158"/><rect x="78" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="107" y="26" text-anchor="middle" fill="#fff">Plan</text><path d="M138 22h14" stroke="#30D158"/><rect x="154" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="183" y="26" text-anchor="middle" fill="#fff">Work</text><path d="M214 22h14" stroke="#30D158"/><rect x="220" y="6" width="58" height="32" rx="6" fill="#30D158"/><text x="249" y="26" text-anchor="middle" fill="#1C1C1E">Output</text></svg><p>You ask. The Planner splits it into jobs. The team works on them in spaces. Every job ends in one output you can read here.</p></muster-output>`;
     return { summary: goal.includes("PAGEONLY") ? page : `${page}\nAnswer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
   }
@@ -317,8 +319,11 @@ export const codexAgent: Agent = async (ctx) => {
   const extra = readdirSync(home).find((n) => CODEX_CONFIG.includes(n));
   if (extra) throw new AgentError(`The folder Muster keeps for Codex Answers holds ${extra}, which could widen what an Answer may do, so Codex does not run Answer jobs here.`);
   const link = join(home, "auth.json");
-  let current: string | null = null;
-  try { current = readlinkSync(link); } catch {}
+  let found: ReturnType<typeof lstatSync> | null = null;
+  try { found = lstatSync(link); } catch {}
+  // Only a link may sit here: a regular file is a credential Muster did not put there and cannot vouch for.
+  if (found && !found.isSymbolicLink()) throw new AgentError("The folder Muster keeps for Codex Answers holds a sign-in file that is not a link to the real one, so Codex does not run Answer jobs here.");
+  const current = found ? readlinkSync(link) : null;
   if (current !== (existsSync(auth) ? auth : null)) {
     rmSync(link, { force: true });
     if (existsSync(auth)) symlinkSync(auth, link);

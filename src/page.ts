@@ -6,7 +6,7 @@ one self-contained HTML fragment
 </muster-output>
 Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. For a change, draw its Before and its After as the first two figures (how it looked or worked, then how it does now), and give the check results apart from them. Say each figure's relationships in words in its aria-label (for example "Ask leads to Plan, Plan leads to Work"). Colours: page #1C1C1E, panels #2C2C2E, text #FFFFFF, muted text #AEAEB2, good #30D158, caution #FFD60A, bad #FF6961. Never mention merge conflicts.`;
 
-const BLOCK = /<muster-output>([\s\S]*?)<\/muster-output>/i;
+const OPEN = /<muster-output>/i, CLOSE = /<\/muster-output>/i;
 /** A page past this size is not drawn; its words are kept instead. */
 export const PAGE_CAP = 200_000;
 
@@ -21,6 +21,14 @@ const UNDRAWN = "title|desc";
 const DEFS = "defs|symbol|clippath|mask|pattern|marker|lineargradient|radialgradient|filter";
 /** Input past this is not read when judging or extracting a page. */
 const WALK_CAP = 500_000;
+/** The longest a tag is read to be when a quoted ">" stretches it. */
+const TAG_CAP = 5000;
+/** The quote character of an attribute value still open at the end of a tag's text, or null. */
+const unclosed = (attrs: string): string | null => {
+  let q: string | null = null;
+  for (const m of attrs.matchAll(/=\s*(?:"[^"]*"|'[^']*'|(["'])[^]*$)/g)) q = m[1] ?? null;
+  return q;
+};
 const ATTR = /\b(?:aria-label|alt|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
 function decode(text: string): string {
@@ -38,8 +46,8 @@ const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\
 
 /** Whether a shape has size: a rect needs width and height, a circle a radius, a path its data. */
 function sized(tag: string, attrs: string): boolean {
-  // Geometry may come from the page's own stylesheet (a class, or a style attribute); whether it applies is the browser's to say, so such a shape counts.
-  if (has(attrs, "class") || has(attrs, "style")) return true;
+  // Geometry may come from the page's own stylesheet (selected by class, id or a style attribute); whether it applies is the browser's to say, so such a shape counts.
+  if (has(attrs, "class") || has(attrs, "style") || has(attrs, "id")) return true;
   if (tag === "rect") return (num(attrs, "width") ?? 0) > 0 && (num(attrs, "height") ?? 0) > 0;
   if (tag === "circle") return (num(attrs, "r") ?? 0) > 0;
   if (tag === "ellipse") return (num(attrs, "rx") ?? 0) > 0 && (num(attrs, "ry") ?? 0) > 0;
@@ -55,6 +63,10 @@ function sized(tag: string, attrs: string): boolean {
  */
 function walk(html: string, labels: boolean): { text: string; shapes: number } {
   html = html.slice(0, WALK_CAP);
+  // A tag needs a closing ">" after it, so nothing past the last one is a tag: each opening is then matched once, never searched for to the end of the input.
+  const end = html.lastIndexOf(">") + 1;
+  let tail = html.slice(end).replace(/<!--[\s\S]*$/, "");
+  html = html.slice(0, end);
   const out = { text: "", shapes: 0 };
   const stack: { tag: string; off: boolean; defs: boolean; svg: boolean }[] = [];
   let offN = 0, defsN = 0, svgN = 0;
@@ -64,12 +76,21 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
   const open = new Map<string, number>();
   const pop = () => { const e = stack.pop()!; open.set(e.tag, open.get(e.tag)! - 1); offN -= +e.off; defsN -= +e.defs; svgN -= +e.svg; };
   let at = 0;
-  for (const m of html.matchAll(/<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)([^<>]*)>/gi)) {
+  const re = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)([^>]*)>/gi;
+  for (let m: RegExpExecArray | null; (m = re.exec(html)); ) {
     if (!offN) out.text += html.slice(at, m.index);
+    let attrs = m[3] ?? "";
+    // A ">" inside a quoted attribute value ends the match early: read on to the closing quote and the next ">" (within a tag's own length) so the value stays whole.
+    for (let q = unclosed(attrs), tries = 0; q && tries < 8; q = unclosed(attrs), tries++) {
+      const close = html.indexOf(q, re.lastIndex), gt = close < 0 ? -1 : html.indexOf(">", close);
+      if (gt < 0 || gt - m.index > TAG_CAP) break;
+      attrs += html.slice(re.lastIndex - 1, gt);
+      re.lastIndex = gt + 1;
+      m[0] = html.slice(m.index, gt + 1);
+    }
     at = m.index + m[0].length;
-    if (m[0].startsWith("<!--")) continue;
+    if (m[0].startsWith("<!--")) { if (!/-->$/.test(m[0])) tail = ""; continue; }
     const tag = m[2].toLowerCase().replace(/^svg:/, "");
-    const attrs = m[3];
     if (m[1]) {
       const i = open.get(tag) ? stack.findLastIndex((e) => e.tag === tag) : -1;
       if (i >= 0) while (stack.length > i) pop();
@@ -80,7 +101,7 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
     if (id && !offN) ids.add(id);
     const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0));
     if (!offN && !hidden) {
-      if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => x[1] ?? x[2]).join(" ")} `;
+      if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => (x[1] ?? x[2]).replace(/</g, "&lt;").replace(/>/g, "&gt;")).join(" ")} `;
       const drawable = !defsN && !isDefs.test(tag);
       const inSvg = svgN > 0 || tag === "svg";
       if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
@@ -96,7 +117,7 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
       offN += +e.off; defsN += +e.defs; svgN += +e.svg;
     }
   }
-  if (!offN) out.text += html.slice(at);
+  if (!offN) out.text += html.slice(at) + tail;
   // A reference draws only what it points at: one to nothing in this fragment draws nothing.
   out.shapes += uses.filter((u) => ids.has(u)).length;
   return out;
@@ -123,9 +144,12 @@ export function drawsSomething(html: string): boolean {
 
 /** Splits an agent's message into its words and its page. A block that is too big or draws nothing is not a page: its words stay in the text. */
 export function splitOutput(message: string): { text: string; page: string | null } {
-  const m = BLOCK.exec(message);
-  if (!m) return { text: message, page: null };
-  const page = m[1].trim();
-  if (page && page.length <= PAGE_CAP && drawsSomething(page)) return { text: message.replace(BLOCK, "").trim(), page };
-  return { text: message.replace(BLOCK, plainText(page)).trim(), page: null };
+  // The first opening and the first closing after it, each found once: a message of unfinished openings is never searched from every one of them.
+  const open = OPEN.exec(message);
+  if (!open) return { text: message, page: null };
+  const from = open.index + open[0].length, close = CLOSE.exec(message.slice(from));
+  if (!close) return { text: message, page: null };
+  const page = message.slice(from, from + close.index).trim(), before = message.slice(0, open.index), after = message.slice(from + close.index + close[0].length);
+  if (page && page.length <= PAGE_CAP && drawsSomething(page)) return { text: (before + after).trim(), page };
+  return { text: (before + plainText(page) + after).trim(), page: null };
 }
