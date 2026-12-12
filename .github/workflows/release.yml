@@ -57,7 +57,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: installers, pattern: "installer-*", merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --title "Muster $GITHUB_REF_NAME" --generate-notes
+      # The notes are written for people who install the app, in docs/releases; a tag with no file fails here rather than publishing generated notes.
+      - run: gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --title "Muster $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
         env: { GH_TOKEN: "${{ github.token }}" }
