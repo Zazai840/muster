@@ -1,4 +1,6 @@
-# Muster
+# Muster reference
+
+The full reference for people who run Muster from the command line or want every rule. For what Muster is and how to install it, see the [README](../README.md).
 
 Runs one coding agent per task, each in its own space, and tracks the whole fleet in SQLite.
 
@@ -28,7 +30,7 @@ Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) an
 
 ## Install
 
-Download the installer for your computer from the latest [release](../../releases/latest): a `.dmg` for macOS, an `.exe` for Windows, an `.AppImage` for Linux. It carries its own Node, so nothing else is needed to open the window and start the team. Muster runs the agent programs you already use, so have Git and an agent such as Claude Code signed in.
+Download the installer for your computer from the latest [release](https://github.com/Zazai840/muster/releases/latest): a `.dmg` for macOS, an `.exe` for Windows, an `.AppImage` for Linux. It carries its own Node, so nothing else is needed to open the window and start the team. Muster runs the agent programs you already use, so have Git and an agent such as Claude Code signed in.
 
 The installers are not signed or notarised yet, so the first open needs one extra step:
 - macOS: open the app with right-click, Open, then Open again (or run `xattr -dr com.apple.quarantine /Applications/Muster.app`).
