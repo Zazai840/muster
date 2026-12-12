@@ -296,6 +296,23 @@ test("a follow-up on a page-only answer carries what the page said", async (t) =
   assert.match(goal, /Ask, then plan, then the team works in spaces/, "the figure's label is carried too");
 });
 
+// Intent: finding output-save-action-boundary - Save as a doc writes files, so the service starts it only from a finished Answer; a failed job or a Change output is refused with no new job, and Ask a follow-up still works there.
+test("Save as a doc is refused on a Change or a failed Answer and leaves no job", async (t) => {
+  const { store, call, until } = await serving(t);
+  const run = store.createRoutedRun("fake", 3, "", [["done change", "change"], ["failed answer", "answer"], ["done answer", "answer"]].map(([goal, kind]) => ({ goal, kind: kind as "answer" | "change", level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [change, failed, answered] = store.tasks(run);
+  store.update(change.id, { status: "done", finished_at: 5, result: "Changed it.", output: "<p>Changed it</p>" });
+  store.update(failed.id, { status: "failed", finished_at: 5, error: "boom", result: "", output: "<p>boom</p>" });
+  store.update(answered.id, { status: "done", finished_at: 5, result: "Because.", output: "<p>Because</p>" });
+  const before = store.runIds().length;
+  for (const id of [change.id, failed.id]) assert.match((await call("/api/outputs/follow-up", { id, kind: "change", text: "" })).error, /only for a finished Answer/);
+  assert.equal(store.runIds().length, before, "a refusal starts no job");
+  assert.deepEqual(await call("/api/outputs/follow-up", { id: change.id, kind: "answer", text: "why?" }), { ok: true });
+  assert.deepEqual(await call("/api/outputs/follow-up", { id: answered.id, kind: "change", text: "" }), { ok: true });
+  await until((s) => s.team.length >= 5);
+  assert.equal(store.runIds().length, before + 2);
+});
+
 // Intent: finding follow-up-drops-page - both actions carry the page's visible meaning and the written answer, each bounded, with the original request and never an earlier prompt.
 test("both follow-up actions carry bounded visible content and only the original request", async (t) => {
   const { store, call, until } = await serving(t);
