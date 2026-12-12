@@ -37,6 +37,8 @@ test("/api/diff returns a result's changes, refuses a result not in the Inbox, a
   assert.equal(d.title, "feat: add feature 1");
   assert.deepEqual(d.files.map((f: { path: string; add: number }) => [f.path, f.add]), [["f1.txt", 1]]);
   assert.deepEqual(d.files[0].hunks, [[{ t: "+", n: 1, s: "1" }]]);
+  // Intent: approved plan MUST-41 - the full gate log sits behind the one-line proof.
+  assert.deepEqual(d.gate, { state: "passed", cmd: "test ! -e FAIL && printf '# pass 5\\n# fail 0\\n'", exit: 0, log: "# pass 5\n# fail 0" });
   const gone = await call("/api/diff?id=99");
   assert.equal(gone.status, 404);
   assert.deepEqual(await gone.json(), { error: "That result isn't in the Inbox any more." });
