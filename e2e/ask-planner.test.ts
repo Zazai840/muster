@@ -549,7 +549,7 @@ test("a styled figure is drawn at its stylesheet's size, with readable words, un
 
 // Intent: finding page-can-omit-answer - an element selector in the page's stylesheet sizes a bare figure (kept, drawn at that size), and a stylesheet that cannot reach the only shape leaves a known blank (replaced), on the bar and on Outputs.
 // Intent: finding output-nested-geometry-context - a quoted attribute value holding a space still sizes its shape (drawn), and a name in an ancestor position inside :is() does not (replaced).
-for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false], ["ATTRSTYLE", true], ["ATTROTHER", false], ["ANCESTORIS", false]] as const) {
+for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false], ["ATTRSTYLE", true], ["ATTROTHER", false], ["ATTRUPPER", true], ["ATTRENTITY", false], ["ANCESTORIS", false]] as const) {
   test(`a stylesheet ${drawn ? "that reaches" : "that cannot reach"} the figure: ${drawn ? "drawn at its size" : "replaced by the written answer"} on the bar and on Outputs`, async (t) => {
     const s = await served(t);
     const page = await open(s.url);
