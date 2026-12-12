@@ -44,34 +44,51 @@ const num = (attrs: string, name: string) => {
 };
 const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']?[^"'\\s]`, "i").test(attrs);
 
-/** The selector text of a page's stylesheets (declarations removed), or null when it has none. Each pass is one linear scan. */
-function selectorsOf(html: string): string | null {
+const GEOMETRY = /(?:^|[;\s])(?:width|height|r|rx|ry|d|points|x1|x2|y1|y2)\s*:/i;
+type Rules = { any: boolean; names: Set<string> };
+
+/**
+ * What the page's stylesheets can size, read once in a single pass: the names (tags, `.class`, `#id`) in the selectors of rules that set a geometry property.
+ * `any` is set by a universal or attribute selector of such a rule. null when the page has no stylesheet. A rule that only sets colour sizes nothing.
+ */
+function rulesOf(html: string): Rules | null {
   if (!/<style\b/i.test(html)) return null;
-  let sel = "";
-  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)(?:<\/style>|$)/gi)) sel += ` ${m[1].replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ").replace(/\{[^{}]*\}/g, " ")}`;
-  return sel;
+  const r: Rules = { any: false, names: new Set() };
+  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)(?:<\/style>|$)/gi)) {
+    const css = m[1].replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ");
+    const open: { sel: string; from: number }[] = [];
+    let chunk = 0;
+    for (let i = 0; i < css.length; i++) {
+      const c = css.charCodeAt(i);
+      if (c === 123) { open.push({ sel: css.slice(chunk, i), from: i + 1 }); chunk = i + 1; }
+      else if (c === 125) {
+        const o = open.pop();
+        if (o && GEOMETRY.test(css.slice(o.from, i))) for (const t of o.sel.matchAll(/([.#]?)([\w-]+)|\*|\[/g)) { if (t[2]) r.names.add(`${t[1]}${t[2].toLowerCase()}`); else r.any = true; }
+        chunk = i + 1;
+      }
+    }
+  }
+  return r;
 }
 
-/** Whether some selector of the page's stylesheets could match this shape: its tag, its class, its id, `*`, or an attribute selector (which may match anything). */
-function selects(sel: string, tag: string, attrs: string): boolean {
-  if (/\*|\[/.test(sel)) return true;
-  const word = (w: string, pre: string) => new RegExp(`${pre}${w.replace(/[^\w-]/g, "\\$&")}(?![\\w-])`, "i").test(sel);
-  if (new RegExp(`(?:^|[^\\w.#-])${tag}(?![\\w-])`, "i").test(sel)) return true;
-  const id = /\bid\s*=\s*["']([^"']*)/i.exec(attrs)?.[1];
-  if (id && word(id, "#")) return true;
-  const cls = /\bclass\s*=\s*["']([^"']*)/i.exec(attrs)?.[1] ?? "";
-  return cls.split(/\s+/).some((c) => c && word(c, "\\."));
+const attr = (attrs: string, name: string) => { const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:["']([^"']*)|([^\\s"'>]+))`, "i").exec(attrs); return m ? (m[1] ?? m[2]).toLowerCase() : ""; };
+
+/** Whether a rule that sets geometry could match this shape: its tag, a class or the id it carries (quoted or not), or any universal or attribute selector. */
+function selects(r: Rules, tag: string, attrs: string): boolean {
+  if (r.any || r.names.has(tag)) return true;
+  const id = attr(attrs, "id");
+  return (!!id && r.names.has(`#${id}`)) || attr(attrs, "class").split(/\s+/).some((c) => c && r.names.has(`.${c}`));
 }
 
 /** How sure a shape is to have size: 2 when its own attributes give it (a rect needs width and height, a circle a radius, a path its data), 1 when only a style attribute may, or a class or id may and the page has a stylesheet (the stylesheet is the browser's to apply; with none, a class or id sizes nothing), 0 when nothing can. */
-function sized(tag: string, attrs: string, sel: string | null): 0 | 1 | 2 {
+function sized(tag: string, attrs: string, rules: Rules | null): 0 | 1 | 2 {
   const own = tag === "rect" ? (num(attrs, "width") ?? 0) > 0 && (num(attrs, "height") ?? 0) > 0
     : tag === "circle" ? (num(attrs, "r") ?? 0) > 0
     : tag === "ellipse" ? (num(attrs, "rx") ?? 0) > 0 && (num(attrs, "ry") ?? 0) > 0
     : tag === "path" ? has(attrs, "d")
     : tag === "polygon" || tag === "polyline" ? has(attrs, "points")
     : true;
-  return own ? 2 : has(attrs, "style") || (sel !== null && selects(sel, tag, attrs)) ? 1 : 0;
+  return own ? 2 : has(attrs, "style") || (rules !== null && selects(rules, tag, attrs)) ? 1 : 0;
 }
 
 /**
@@ -86,7 +103,8 @@ function walk(html: string, labels: boolean, only = false): { text: string; shap
   let tail = html.slice(end).replace(/<!--[\s\S]*$/, "");
   html = html.slice(0, end);
   const out = { text: "", shapes: 0, maybe: 0 };
-  const sel = selectorsOf(html);
+  // Shapes are counted only when the page is read for drawing; reading it for words skips the stylesheet.
+  const rules = labels ? null : rulesOf(html);
   let metaN = 0;
   const stack: { tag: string; off: boolean; defs: boolean; svg: boolean; meta: boolean }[] = [];
   let offN = 0, defsN = 0, svgN = 0;
@@ -124,7 +142,7 @@ function walk(html: string, labels: boolean, only = false): { text: string; shap
       if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => (x[1] ?? x[2]).replace(/</g, "&lt;").replace(/>/g, "&gt;")).join(" ")} `;
       const drawable = !defsN && !isDefs.test(tag);
       const inSvg = svgN > 0 || tag === "svg";
-      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag)) { const z = sized(tag, attrs, sel); if (z === 2) out.shapes++; else if (z === 1) out.maybe++; }
+      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag)) { const z = sized(tag, attrs, rules); if (z === 2) out.shapes++; else if (z === 1) out.maybe++; }
       // A local reference (`<use href="#shape">`) draws what it points at, which the window allows.
       if (drawable && inSvg && tag === "use") { const to = /\b(?:xlink:)?href\s*=\s*["']#([\w-]+)/i.exec(attrs)?.[1]; if (to) uses.push(to.toLowerCase()); }
       if (drawable && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;

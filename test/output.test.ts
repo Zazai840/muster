@@ -8,7 +8,7 @@ import { answerRefusal, claudeAgent, codexAgent, codexAnswerHome, fakeAgent, typ
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { fixtureRepo } from "./helpers.ts";
-import { OUTPUT_BRIEF, outputFor, pageAndWords, pageFor, splitOutput, type EndState } from "../src/output.ts";
+import { OUTPUT_BRIEF, outputFor, pageAndWords, readableOf, pageFor, splitOutput, type EndState } from "../src/output.ts";
 import { drawsSomething, plainText } from "../src/page.ts";
 import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
@@ -164,6 +164,9 @@ test("a drawing's readable words are the agent's own or say none were sent", () 
   assert.equal(drawsSomething(`<style>#other{fill:red}</style>${svg}`), false, "an unrelated stylesheet cannot size it");
   assert.equal(drawsSomething("<style>rect{width:9px;height:9px}</style><svg viewBox='0 0 9 9'><rect/></svg>"), true, "an element selector sizes a bare shape");
   assert.equal(drawsSomething("<style>@media screen{svg *{width:9px}}</style><svg><rect/></svg>"), true, "a universal selector may");
+  assert.equal(drawsSomething("<style>.a{fill:red}</style><svg><rect class=a></rect></svg>"), false, "a rule that only sets colour sizes nothing");
+  assert.equal(drawsSomething("<style>.a{width:9px;height:9px}</style><svg><rect class=a></rect></svg>"), true, "an unquoted class is read");
+  assert.equal(drawsSomething("<style>#d{width:9px;height:9px}</style><svg><rect id=d></rect></svg>"), true, "an unquoted id is read");
   assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.a{width:9px;height:9px}</style>${svg}` }))!.words, "The agent sent no explanation with this drawing.");
   const w = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.h{display:none}</style><p class='h'>Plan feeds Work</p>${svg}` }))!.words;
   assert.equal(w, "Plan feeds Work", "a word a stylesheet might show is kept");
@@ -172,7 +175,7 @@ test("a drawing's readable words are the agent's own or say none were sent", () 
 // Intent: finding page-can-omit-answer - a shape sized only by a class, id or style may paint nothing, so its page keeps its words open beside it; a shape its own attributes size, or any visible text, does not need that.
 test("a page that may paint nothing has its words open", () => {
   const open = (output: string) => pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "Written answer.", output }))!.open;
-  assert.equal(open("<style>.x{fill:red}</style><svg><rect class='x'/></svg>"), true, "a class a sheet may size");
+  assert.equal(open("<style>.x{width:3px;height:3px}</style><svg><rect class=x></rect></svg>"), true, "an unquoted class a sheet may size");
   assert.equal(open("<svg><rect style='width:3px;height:3px'/></svg>"), true, "an inline style may size it");
   assert.equal(open("<style>.x{fill:red}</style><p>Plain words</p><svg><rect width='3' height='3'/></svg>"), true, "a page with its own sheet");
   assert.equal(open("<svg><rect width='3' height='3'/></svg>"), false);
@@ -395,7 +398,21 @@ test("reading a deeply nested or huge page stays fast", () => {
   plainText("<p>" + "word ".repeat(2_000_000) + "</p>");
   // A message of unfinished page openings is searched once for its block, not from every opening.
   assert.equal(splitOutput("<muster-output>".repeat(150_000)).page, null);
+  // Many shapes against a long stylesheet: each shape is looked up, never matched against the whole sheet, and every figure stays valid.
+  const many = `<style>${Array.from({ length: 8_000 }, (_, i) => `.c${i}{width:9px;height:9px}`).join("")}</style><svg>${Array.from({ length: 8_000 }, (_, i) => `<rect class="c${i}"/>`).join("")}</svg>`;
+  assert.equal(drawsSomething(many), true);
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
+});
+
+// Intent: finding follow-up-drops-page - a figure label repeated only in the clipped-off end of a long written answer is not taken as already shown, so the readable result keeps it.
+test("a page's words are left out only when the retained answer says them", () => {
+  const label = "Ask leads to Plan";
+  const t = task({ status: "done", kind: "answer", finished_at: 5, result: `${"filler ".repeat(40_000)}${label}`, output: `<svg role='img' aria-label='${label}'><rect width='9' height='9'/></svg>` });
+  const r = readableOf(t);
+  assert.ok(r.words.includes(label), "the label is kept");
+  assert.ok(r.words.length <= 50_000 + 2, "bounded");
+  const short = readableOf(task({ status: "done", kind: "answer", finished_at: 5, result: `It says: ${label}`, output: t.output }));
+  assert.equal(short.drawn, "", "a word the answer already says is not repeated");
 });
 
 // Intent: finding output-flag-disagrees-with-inbox - a result the person sent back (through the Inbox, which starts a redo) no longer says it needs them, and says what happened.

@@ -38,14 +38,14 @@ test("progress counts a mission's jobs by the Team table's states", () => {
   assert.equal(progress(["Waits on you"]).finished, false);
 });
 
-async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}, agent = fakeAgent) {
+async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}, agent = fakeAgent, name = "fake") {
   const web = fixtureRepo([], files);
   const api = fixtureRepo([]);
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
   store.addProject({ name: "web", repo: web.dir, aliases: [], spaces });
   store.addProject({ name: "api", repo: api.dir, aliases: [], spaces });
-  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: agent }, github: fakeGithub() });
+  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: name, agents: { [name]: agent }, github: fakeGithub() });
   const call = (path: string, body?: unknown) =>
     fetch(`http://127.0.0.1:${s.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { cookie: `muster=${s.token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
   const until = async (ok: (st: any) => boolean) => {
@@ -59,6 +59,20 @@ async function serving(t: TestContext, spaces = 2, files: Record<string, string>
   t.after(async () => { await s.close(); store.close(); });
   return { store, call, until };
 }
+
+// Intent: finding validation-boundaries-not-exercised - on a setup excluded from Answer jobs (an agent that cannot be held read-only), a typed ask reaches the Planner and routing, but no Answer launch happens and the person sees one refusal.
+test("an excluded setup refuses a served Answer before any Answer launch", async (t) => {
+  const roles: string[] = [];
+  const agent: typeof fakeAgent = async (c) => { roles.push(c.role ?? "none"); return fakeAgent(c); };
+  const { store, call, until } = await serving(t, 2, {}, agent, "gemini");
+  const r = await call("/api/ask", { text: "show me how web works" });
+  assert.equal(r.kind, "started");
+  const st = await until((s) => s.outputs.length === 1);
+  assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
+  assert.equal(st.outputs[0].state, "failed");
+  assert.match(store.task(st.outputs[0].id)!.error ?? "", /gemini cannot be kept read-only/);
+  assert.match((await call(`/api/output?id=${st.outputs[0].id}`)).html, /cannot be kept read-only/);
+});
 
 // Intent: the captain's ask - "show me how muster works" must end in a drawn page, with no file changed and no branch to merge.
 test("an Answer job ends in one output page and leaves no branch", async (t) => {
@@ -233,7 +247,7 @@ test("both follow-up actions carry what the output shows when a long answer meet
     await call("/api/outputs/follow-up", { id: task.id, kind, text: "more" });
     await until((s) => s.team.length >= ++n);
     const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
-    assert.ok(goal.includes(shown), `${kind}: carries exactly what the output shows`);
+    assert.ok(goal.endsWith(`:\n${shown}`), `${kind}: carries exactly what the output shows, no more`);
   }
 });
 

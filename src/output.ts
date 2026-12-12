@@ -108,10 +108,9 @@ export function pageFor(t: Task): string | null {
  */
 export function readableOf(t: Task): { said: string; drawn: string; words: string } {
   const said0 = t.result?.trim() ?? "", drawn0 = t.output ? plainText(t.output) : "";
-  const drawn1 = drawn0 && !said0.includes(drawn0) ? drawn0 : "";
-  const half = WORDS_CAP / 2;
-  const said = said0.slice(0, drawn1 ? Math.max(half, WORDS_CAP - drawn1.length) : WORDS_CAP);
-  const drawn = drawn1.slice(0, WORDS_CAP - said.length);
+  // The answer keeps at least half of the cap, and more when the page's words are short. A page word is left out only when the answer kept on display already says it.
+  const said = said0.length + drawn0.length <= WORDS_CAP ? said0 : said0.slice(0, Math.max(WORDS_CAP / 2, WORDS_CAP - drawn0.length));
+  const drawn = drawn0 && !said.includes(drawn0) ? drawn0.slice(0, WORDS_CAP - said.length) : "";
   return { said, drawn, words: [said, drawn].filter(Boolean).join("\n\n") };
 }
 

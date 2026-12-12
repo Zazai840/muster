@@ -16,6 +16,7 @@ if (smoke) {
   app.setPath("userData", join(dir, "profile"));
   // The service reads this and answers as a signed-in "smoke" itself, so no `gh` program runs on any platform.
   process.env.MUSTER_GITHUB_STANDIN = "1";
+  process.env.MUSTER_SMOKE = "1";
   // Independent of the service's own code: a real `gh`, were one ever started, finds an empty configuration and no token, so it is signed out and reads no account.
   mkdirSync(join(dir, "gh-config"));
   process.env.GH_CONFIG_DIR = join(dir, "gh-config");
@@ -126,7 +127,12 @@ async function checkOutputFrame() {
 }
 
 app.whenReady().then(async () => {
-  svc = await ensureServe();
+  // A launch check that cannot start its service fails at once instead of waiting.
+  try { svc = await ensureServe(); } catch (e) {
+    if (!smoke) throw e;
+    console.error(String(e));
+    return app.exit(1);
+  }
   openWindow();
   if (smoke) {
     // Launch check for CI: the window must reach the Inbox heading, then the app exits.
