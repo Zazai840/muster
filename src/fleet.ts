@@ -26,6 +26,8 @@ export interface FleetOptions {
   /** The repo of tasks that name no project, which may use `--concurrency` spaces. */
   repo: string;
   projects?: ProjectMap;
+  /** Where managed Claude and system Codex policy is looked for; tests point it at disposable files. */
+  policy?: { claude?: readonly string[]; codex?: readonly string[] };
 }
 
 /** Most code-agent attempts per task to reach the held-out bar. */
@@ -146,7 +148,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
 
       if (t.kind === "answer") {
         // Fail closed: an agent that cannot be held to read-only never starts an Answer.
-        const refusal = answerRefusal(run.agent);
+        const refusal = answerRefusal(run.agent, o.policy?.claude, o.policy?.codex);
         if (refusal) throw new Error(refusal);
         // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
         space = await provider.create(t.id, base, "-answer");

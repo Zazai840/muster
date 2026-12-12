@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const dir = mkdtempSync(join(tmpdir(), "muster-smoke-"));
 const electron = (await import("electron")).default;
-const child = spawn(electron, [join(import.meta.dirname, ".."), "--smoke"], { stdio: "inherit", env: { ...process.env, MUSTER_SMOKE_DIR: dir } });
+const child = spawn(electron, [join(import.meta.dirname, ".."), "--smoke", ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, MUSTER_SMOKE_DIR: dir } });
 let timedOut = false;
 const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 120_000);
 const code = await new Promise((ok) => { child.on("exit", (c) => ok(c ?? 1)); child.on("error", () => ok(1)); });

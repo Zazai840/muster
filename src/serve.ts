@@ -6,7 +6,7 @@ import { Store, activeMerge, musterHome, type Kind, type Task } from "./db.ts";
 import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
 import { diffOf } from "./diff.ts";
-import { killTask, runFleet, type ProjectMap } from "./fleet.ts";
+import { killTask, runFleet, type FleetOptions, type ProjectMap } from "./fleet.ts";
 import { sharedProvider } from "./space.ts";
 import { sameProcess } from "./proc.ts";
 import type { Facts } from "./checks.ts";
@@ -209,6 +209,8 @@ export interface ServeOptions {
   agents?: Record<string, Agent>;
   /** Where repos come from; tests give a stand-in for the gh command line. */
   github?: GitHub;
+  /** As FleetOptions.policy. */
+  policy?: FleetOptions["policy"];
 }
 
 export interface Serving {
@@ -243,7 +245,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     const projects: ProjectMap = {};
     for (const t of o.store.tasks(runId)) if (t.project) projects[t.project] = { repo: repoFor(t), spaces: o.store.project(t.project)?.spaces ?? run.concurrency, warm: !!o.store.project(t.project) };
     driving.add(runId);
-    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
+    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects, policy: o.policy })
       .catch(() => {})
       .finally(() => (driving.delete(runId), drivers.delete(d)));
     drivers.add(d);

@@ -1,10 +1,10 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
-import { fakeAgent } from "../src/agents.ts";
+import { codexAgent, codexAnswerHome, fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { pageAndWords } from "../src/output.ts";
@@ -38,14 +38,14 @@ test("progress counts a mission's jobs by the Team table's states", () => {
   assert.equal(progress(["Waits on you"]).finished, false);
 });
 
-async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}, agent = fakeAgent, name = "fake") {
+async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}, agent = fakeAgent, name = "fake", policy?: { claude?: string[]; codex?: string[] }) {
   const web = fixtureRepo([], files);
   const api = fixtureRepo([]);
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
   store.addProject({ name: "web", repo: web.dir, aliases: [], spaces });
   store.addProject({ name: "api", repo: api.dir, aliases: [], spaces });
-  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: name, agents: { [name]: agent }, github: fakeGithub() });
+  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: name, agents: { [name]: agent }, github: fakeGithub(), policy });
   const call = (path: string, body?: unknown) =>
     fetch(`http://127.0.0.1:${s.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { cookie: `muster=${s.token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
   const until = async (ok: (st: any) => boolean) => {
@@ -73,6 +73,66 @@ test("an excluded setup refuses a served Answer before any Answer launch", async
   assert.match(store.task(st.outputs[0].id)!.error ?? "", /gemini cannot be kept read-only/);
   assert.match((await call(`/api/output?id=${st.outputs[0].id}`)).html, /cannot be kept read-only/);
 });
+
+// Intent: finding validation-boundaries-not-exercised - every setup the release refuses is asked through the served Ask: the Planner and routing run, no Answer launch starts, and the person sees one failed output saying why.
+async function refusedServed(t: TestContext, name: string, policy: { claude?: string[]; codex?: string[] } | undefined, expected: RegExp, agent: typeof fakeAgent = fakeAgent) {
+  const roles: string[] = [];
+  const wrapped: typeof fakeAgent = async (c) => { roles.push(c.role ?? "none"); return agent(c); };
+  const { store, call, until } = await serving(t, 2, {}, wrapped, name, policy);
+  assert.equal((await call("/api/ask", { text: "show me how web works" })).kind, "started");
+  const st = await until((s) => s.outputs.length === 1);
+  assert.equal(st.outputs.length, 1, "one output");
+  assert.equal(st.outputs[0].state, "failed");
+  assert.match(store.task(st.outputs[0].id)!.error ?? "", expected);
+  assert.match((await call(`/api/output?id=${st.outputs[0].id}`)).html, expected);
+  return roles;
+}
+
+test("a managed Claude policy refuses a served Answer before any launch", async (t) => {
+  const file = join(mkdtempSync(join(tmpdir(), "muster-policy-")), "managed-settings.json");
+  writeFileSync(file, '{"hooks":{}}');
+  const roles = await refusedServed(t, "claude", { claude: [file], codex: [] }, /managed Claude policy/);
+  assert.ok(roles.includes("route") || roles.includes("plan"), "the earlier calls ran");
+  assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
+});
+
+test("a system Codex configuration refuses a served Answer before any launch", async (t) => {
+  const file = join(mkdtempSync(join(tmpdir(), "muster-policy-")), "config.toml");
+  writeFileSync(file, "[mcp_servers.x]");
+  const roles = await refusedServed(t, "codex", { claude: [], codex: [file] }, /system Codex configuration/);
+  assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
+});
+
+// Codex's own scratch home is checked inside its adapter; the real adapter runs here against a stand-in program that leaves a mark if it is ever started.
+for (const [label, expected, spoil] of [
+  ["a configuration file in its Answer home", /holds config\.toml/, (home: string) => writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\n")],
+  ["a sign-in file that is not a link", /not a link/, (home: string) => writeFileSync(join(home, "auth.json"), '{"planted":true}')],
+  ["an Answer home open to other accounts", /not private/, (home: string) => chmodSync(home, 0o755)],
+] as const) {
+  test(`${label} refuses a served Codex Answer before the program starts`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "muster-codex-served-"));
+    const mark = join(dir, "started");
+    const bin = join(dir, "codex");
+    writeFileSync(bin, `#!/bin/sh\ntouch "${mark}"\n`, { mode: 0o755 });
+    mkdirSync(join(dir, "codex-home"));
+    writeFileSync(join(dir, "codex-home", "auth.json"), "{}");
+    const save = [process.env.MUSTER_CODEX_BIN, process.env.CODEX_HOME];
+    process.env.MUSTER_CODEX_BIN = bin;
+    process.env.CODEX_HOME = join(dir, "codex-home");
+    const mine = codexAnswerHome();
+    t.after(() => {
+      rmSync(mine, { recursive: true, force: true });
+      for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    });
+    mkdirSync(mine, { recursive: true, mode: 0o700 });
+    chmodSync(mine, 0o700);
+    spoil(mine);
+    // Planner and routing calls go to the fake agent; only an Answer reaches the real adapter.
+    const roles = await refusedServed(t, "codex", { claude: [], codex: [] }, expected, (c) => (c.role === "answer" ? codexAgent(c) : fakeAgent(c)));
+    assert.equal(existsSync(mark), false, "the Codex program was started");
+    assert.ok(roles.includes("answer"), "the Answer reached the adapter, which refused");
+  });
+}
 
 // Intent: the captain's ask - "show me how muster works" must end in a drawn page, with no file changed and no branch to merge.
 test("an Answer job ends in one output page and leaves no branch", async (t) => {

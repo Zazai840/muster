@@ -2,8 +2,8 @@
 // so closing or quitting the window leaves the team running.
 import { app, BrowserWindow, Notification } from "electron";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, existsSync, mkdtempSync, mkdirSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { readFileSync, existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { guardFrames } from "./guard.mjs";
 
@@ -12,7 +12,8 @@ let child = null;
 if (smoke) {
   // A launch check touches no account: its own home, its own Electron profile, and a GitHub stand-in inside the service, so no GitHub sign-in is read.
   // The launcher (electron/smoke.mjs) owns this folder and deletes it once Electron and its helper processes are gone.
-  const dir = process.env.MUSTER_SMOKE_DIR ?? mkdtempSync(join(tmpdir(), "muster-smoke-"));
+  const dir = process.env.MUSTER_SMOKE_DIR;
+  if (!dir) { console.error("run the launch check with npm run smoke"); process.exit(1); }
   process.env.MUSTER_HOME = join(dir, "home");
   mkdirSync(process.env.MUSTER_HOME);
   app.setPath("userData", join(dir, "profile"));
