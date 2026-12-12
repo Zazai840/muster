@@ -41,7 +41,8 @@
       "src/**",
       "electron/**",
       "!electron/smoke*",
-      "package.json"
+      "package.json",
+      "LICENSE"
     ],
     "directories": {
       "output": "dist"

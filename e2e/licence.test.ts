@@ -8,7 +8,7 @@ import { Store } from "../src/db.ts";
 import { startServe } from "../src/serve.ts";
 import { fakeGithub } from "../test/helpers.ts";
 
-// Intent: A28 - Muster is open source and shows its licence text; A196 - the text is one link at the foot of Settings, with a Back control.
+// Intent: A28 - Muster is open source and shows its licence text; A198 - the text is one link at the foot of Settings, with a Back control.
 test("Settings opens the licence text from the LICENSE file, and Back returns to Settings", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
