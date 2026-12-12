@@ -21,6 +21,7 @@ export interface GithubView {
 }
 const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
 import { AGENTS, type Agent } from "./agents.ts";
+import { DEFAULT_CAPS, OVER_CAP, startOfToday, type Caps } from "./cap.ts";
 import { askBar, followUp, progress, type Counts } from "./mission.ts";
 import { outputFor, pageAndWords } from "./output.ts";
 import { approveOption, hold, propose, settleStale, startRevision } from "./proposals.ts";
@@ -35,6 +36,8 @@ export interface Settings {
   subscriptions: string[];
   /** The four events that notify; each can be switched off. */
   notify: { question: boolean; proposal: boolean; flag: boolean; stuck: boolean };
+  /** What a job and a day of agents may spend before an agent is stopped. */
+  caps: Caps;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -44,6 +47,7 @@ export const DEFAULT_SETTINGS: Settings = {
   allowanceUsd: 100,
   subscriptions: [],
   notify: { question: true, proposal: true, flag: true, stuck: true },
+  caps: DEFAULT_CAPS,
 };
 
 const SUBSCRIPTIONS = ["Claude", "Codex", "Gemini"];
@@ -55,7 +59,7 @@ export const serveFile = (home = musterHome()) => join(home, "serve.json");
 export function loadSettings(home = musterHome()): Settings {
   try {
     const s = JSON.parse(readFileSync(settingsFile(home), "utf8"));
-    return { ...DEFAULT_SETTINGS, ...s, notify: { ...DEFAULT_SETTINGS.notify, ...s.notify } };
+    return { ...DEFAULT_SETTINGS, ...s, notify: { ...DEFAULT_SETTINGS.notify, ...s.notify }, caps: { ...DEFAULT_CAPS, ...s.caps } };
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }
@@ -83,6 +87,14 @@ export function changeSettings(cur: Settings, patch: Record<string, unknown>): S
     if (!Array.isArray(subs) || subs.some((s) => !SUBSCRIPTIONS.includes(s))) throw new Error("subscriptions must be Claude, Codex or Gemini");
     next.subscriptions = [...new Set(subs as string[])];
   }
+  if ("caps" in patch) {
+    const c = patch.caps as Record<string, unknown>;
+    for (const k of Object.keys(next.caps) as (keyof Caps)[]) {
+      if (!(k in c)) continue;
+      if (c[k] !== null && (typeof c[k] !== "number" || !(c[k] > 0))) throw new Error(`${k} must be a number above 0, or null for no cap`);
+      next.caps[k] = c[k] as number | null;
+    }
+  }
   if ("notify" in patch) {
     const n = patch.notify as Record<string, unknown>;
     for (const k of Object.keys(next.notify) as (keyof Settings["notify"])[]) if (k in n) next.notify[k] = n[k] === true;
@@ -99,11 +111,12 @@ export interface TeamRow {
   project: string;
   space: string | null;
   cost: number | null;
+  /** Why an agent was stopped for its cost cap; null for any other job. */
+  overCap: string | null;
   startedAt: number | null;
   finishedAt: number | null;
 }
 
-const startOfToday = () => new Date(new Date().setHours(0, 0, 0, 0)).getTime();
 
 export interface MissionView {
   id: number;
@@ -137,6 +150,7 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     project: t.project ?? "-",
     space: t.space,
     cost: t.cost_usd,
+    overCap: t.status === "needs-you" && t.error?.startsWith(OVER_CAP) ? t.error : null,
     startedAt: t.started_at,
     finishedAt: t.finished_at,
   }));
@@ -172,7 +186,7 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
 export type Snapshot = ReturnType<typeof snapshot>;
 
 export interface Notice {
-  kind: "question" | "flag" | "proposal";
+  kind: "question" | "flag" | "proposal" | "stuck";
   id: number;
   title: string;
   text: string;
@@ -185,7 +199,8 @@ export function notices(before: Snapshot, after: Snapshot): Notice[] {
   const out: Notice[] = [];
   for (const i of after.inbox.flagged) if (!flagSeen.has(i.id)) out.push({ kind: "flag", id: i.id, title: i.title, text: i.flag! });
   const flagged = new Set(after.inbox.flagged.map((i: Item) => i.id));
-  for (const r of after.team) if (r.state === "Waits on you" && !flagged.has(r.id) && !askSeen.has(r.id)) out.push({ kind: "question", id: r.id, title: r.job, text: "An agent asks something." });
+  for (const r of after.team)
+    if (r.state === "Waits on you" && !flagged.has(r.id) && !askSeen.has(r.id)) out.push(r.overCap ? { kind: "stuck", id: r.id, title: r.job, text: `Flagged: ${r.overCap}` } : { kind: "question", id: r.id, title: r.job, text: "An agent asks something." });
   // A proposal is ready when it is new, or when a revision brought a new version back.
   const versions = new Map(before.proposals.map((p) => [p.id, p.versions.length]));
   for (const p of after.proposals) if (p.state !== "revising" && p.versions.length > (versions.get(p.id) ?? 0)) out.push({ kind: "proposal", id: p.id, title: p.goal, text: p.versions.length > 1 ? "A revised proposal is ready." : "A proposal is ready." });
@@ -247,7 +262,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     const projects: ProjectMap = {};
     for (const t of o.store.tasks(runId)) if (t.project) projects[t.project] = { repo: repoFor(t), spaces: o.store.project(t.project)?.spaces ?? run.concurrency, warm: !!o.store.project(t.project) };
     driving.add(runId);
-    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects, policy: o.policy })
+    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects, policy: o.policy, caps: () => settings.caps })
       .catch(() => {})
       .finally(() => (driving.delete(runId), drivers.delete(d)));
     drivers.add(d);

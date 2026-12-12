@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { proposePrompt, readOptions } from "./proposals.ts";
 import { join } from "node:path";
+import { OverCap, overCap, startOfToday, type Caps } from "./cap.ts";
 
 /** What the scheduler needs to know of each project a run's tasks name. */
 export type ProjectMap = Record<string, { repo: string; spaces: number; /** Registered projects keep their spaces ready; a one-off repo makes each fresh. */ warm: boolean }>;
@@ -27,6 +28,8 @@ export interface FleetOptions {
   repo: string;
   projects?: ProjectMap;
   /** Where managed Claude and system Codex policy is looked for; tests point it at disposable files. */
+  /** Read before every agent starts, so a change in Settings counts at once. */
+  caps?: () => Caps;
   policy?: { claude?: readonly string[]; codex?: readonly string[]; probe?: Probe };
 }
 
@@ -105,6 +108,13 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       total.inputTokens = sum(total.inputTokens, u.inputTokens);
       total.outputTokens = sum(total.outputTokens, u.outputTokens);
     };
+    // The day's other jobs count at the price they were saved with; one still running adds its spend when it ends, so a day cap can be passed by what runs side by side.
+    const overNow = () => {
+      const caps = o.caps?.();
+      if (!caps) return null;
+      const today = store.runIds().flatMap((r) => store.tasks(r)).filter((x) => x.id !== t.id && (x.started_at ?? 0) >= startOfToday());
+      return overCap(caps, { cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens }, today);
+    };
     const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
     // A Stop saved by `muster kill` or Planner is read from the row itself, so it counts before the 100 ms poll has turned it into an abort.
     const halt = () => {
@@ -115,6 +125,9 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       try {
         // An agent never starts once Stop has been pressed, however late in the preparation.
         halt();
+        // An agent already over a cap never starts; one that crosses it mid-call is flagged when the job ends.
+        const why = overNow();
+        if (why) throw new OverCap(why);
         const r = await who({ ...ctx, halt });
         spend(r);
         if (ctx.role === "code" && r.session) session = r.session;
@@ -183,7 +196,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         const touched = (await git(dir, "status", "--porcelain", "--ignored")).stdout.trim() || (await space.head()) !== base;
         if (touched) throw new Error(READ_ONLY_BROKEN);
         const { text, page } = splitOutput(r.summary);
-        store.update(t.id, { status: "done", branch: null, result: text, output: page, cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
+        const capped = overNow();
+        store.update(t.id, { status: capped ? "needs-you" : "done", error: capped, branch: null, result: text, output: page, cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
         store.event(t.id, "done-no-changes");
         return;
       }
@@ -269,7 +283,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         if (t.level === "careful") review = { state: "needs-you", commit: "", fixes: 0, askYou: [], reason: "the agent made no changes to review" };
       }
       ac.signal.throwIfAborted();
-      const facts: Facts = { gate, tests, heldOut, report, ...(review && { review }) };
+      const capped = overNow();
+      const facts: Facts = { gate, tests, heldOut, report, ...(review && { review }), ...(capped && { overCap: capped }) };
       const stopped = review && review.state !== "passed";
       res = { ...res, summary: finalReport };
       facts.report = parseReport(finalReport);
@@ -293,8 +308,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       if (committed && t.parent) await deleteBranch(repo, branchFor(store.task(t.parent)!));
     } catch (e) {
       const killed = ac.signal.aborted || store.task(t.id)?.kill_requested;
+      // A stop for a cap is the person's to decide on, not a failure.
+      const capped = !killed && e instanceof OverCap;
       store.update(t.id, {
-        status: killed ? "killed" : "failed",
+        status: killed ? "killed" : capped ? "needs-you" : "failed",
         error: killed ? null : String((e as Error).message),
         cost_usd: total.costUsd,
         input_tokens: total.inputTokens,
@@ -303,7 +320,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         agent_started: null,
         finished_at: Date.now(),
       });
-      store.event(t.id, killed ? "killed" : "failed", killed ? undefined : { error: String((e as Error).message) });
+      store.event(t.id, killed ? "killed" : capped ? "over-cap" : "failed", killed ? undefined : { error: String((e as Error).message) });
       if (killed) await deleteBranch(repo, branch);
     } finally {
       controllers.delete(t.id);

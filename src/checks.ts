@@ -111,4 +111,6 @@ export interface Facts {
   review?: ReviewFact;
   /** Why the last Approve and merge went nowhere after a conflict fix; the first sentence of the flag until the result is decided. */
   returned?: string;
+  /** Set when the job finished over a cost cap: the whole sentence, which flags the result. */
+  overCap?: string;
 }

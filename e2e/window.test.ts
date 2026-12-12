@@ -189,6 +189,30 @@ test("settings: theme, cost and subscriptions save", async () => {
   await done();
 });
 
+// Intent: the spend cap - Settings holds a per-job and per-day cap, in dollars and in tokens; an empty box turns a cap off; they survive a reload.
+test("settings: spending caps save, and an empty box is no cap", async () => {
+  const { s, done } = await served(2);
+  const page = await open(s.url, { hash: "#settings" });
+  const box = (name: string) => page.getByLabel(name);
+  assert.equal(await box("Most one job may cost, in dollars").inputValue(), "5");
+  assert.equal(await box("Most a day may use, in tokens").inputValue(), "20000000");
+  await shot(page, "settings-caps-1280-dark");
+  await box("Most one job may cost, in dollars").fill("2.5");
+  await box("Most one job may cost, in dollars").blur();
+  await box("Most a day may cost, in dollars").fill("");
+  await box("Most a day may cost, in dollars").blur();
+  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[data-cap="dayUsd"]')!.value === "");
+  await page.reload();
+  await page.waitForSelector("main h1");
+  assert.equal(await box("Most one job may cost, in dollars").inputValue(), "2.5");
+  assert.equal(await box("Most a day may cost, in dollars").inputValue(), "");
+  assert.deepEqual(await violations(page), []);
+  await page.getByLabel("Light").check();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await shot(page, "settings-caps-1280-light");
+  await done();
+});
+
 // Intent: brief - WCAG AA in light and dark on every screen, at both widths.
 for (const scheme of ["dark", "light"] as const)
   for (const size of ["wide", "narrow"] as const)

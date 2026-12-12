@@ -1,6 +1,7 @@
 import { activeMerge, type Kind, type Task } from "./db.ts";
 import type { Facts } from "./checks.ts";
 import { flagFor, reportSections } from "./inbox.ts";
+import { OVER_CAP } from "./cap.ts";
 
 import { drawing, plainText } from "./page.ts";
 
@@ -54,6 +55,7 @@ const noteFor = (t: Task, state: EndState): string | null => {
   if (t.verdict === "sent-back") return "You sent this back.";
   if (activeMerge(t)) return "Being merged.";
   // A returned merge's own words can carry file names and merge detail; Outputs says only that it did not merge.
+  if (state === "needs-you" && t.error?.startsWith(OVER_CAP)) return `Flagged: ${t.error}`;
   if (state === "needs-you") return factsOf(t)?.returned ? "Flagged: this change did not merge and needs your attention." : (factsOf(t) && flagFor(t, factsOf(t)!)) || "Flagged: the agent needs you.";
   return null;
 };
