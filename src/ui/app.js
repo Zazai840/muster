@@ -6,9 +6,11 @@ const main = $("#main");
 
 const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
   pp: { sel: null, pick: {}, ver: "new", mode: "notes", screen: {}, compose: null, text: "", draft: {}, ask: null, errors: {} },
-  out: { sel: null, pages: {}, asking: null, text: "", msg: null, errors: {} },
+  out: { sel: null, pages: {}, asking: null, text: "", msg: null, errors: {}, last: {} },
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
+const KIND = { answer: "Answer", change: "Change", propose: "Propose" };
+const STATE = { done: "Done", failed: "Failed", stopped: "Stopped", "needs-you": "Needs you" };
 
 // Costs arrive in dollars; Settings > Cost picks how they show.
 function money(c) {
@@ -44,6 +46,7 @@ async function post(path, body = {}) {
 function connect() {
   const es = new EventSource("/api/events");
   es.addEventListener("state", (e) => {
+    if (S.offline) clearPageErrors();
     S.offline = false;
     const wasBusy = S.data?.projects.some((p) => setupBusy(p.setup));
     S.data = JSON.parse(e.data);
@@ -115,7 +118,7 @@ function renderInbox() {
     const noting = S.noting === cur.key;
     const note = noting ? `<div class="note"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea></div>` : "";
     const send = `<button class="glass" data-act="${noting ? "send-yes" : "send"}"${dis}>Send back<kbd>S</kbd></button>`;
-    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}<p><a class="textlink" href="#code/${cur.item.id}">Open in Code</a></p>${note}
+    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}<p><a class="textlink" href="#code/${cur.item.id}">Open in Code</a> · <a class="textlink" href="#outputs/${cur.item.id}">Open the page</a></p>${note}
       <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${send}${conf}</div>${err}`;
   }
   main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
@@ -208,7 +211,7 @@ function renderPlanner() {
     return;
   }
   const dis = S.offline ? " disabled" : "";
-  const jobs = (m) => `<ul class="jobs">${m.jobs.map((j) => `<li><span class="j-title">${esc(j.title)}</span><span class="j-state">${esc(j.project)} · ${esc(j.state)}</span>${j.state === "Queued" || j.state === "Running" ? `<button class="glass" data-stop="${j.id}" aria-label="Stop ${esc(j.title)}"${dis}>Stop</button>` : ""}</li>`).join("")}</ul>`;
+  const jobs = (m) => `<ul class="jobs">${m.jobs.map((j) => `<li><span class="j-title">${esc(j.title)}</span><span class="j-state">${esc(KIND[j.kind])} · ${esc(j.project)} · ${esc(j.state)}</span>${j.state === "Queued" || j.state === "Running" ? `<button class="glass" data-stop="${j.id}" aria-label="Stop ${esc(j.title)}"${dis}>Stop</button>` : ""}</li>`).join("")}</ul>`;
   const card = (m) => m.state === "proposed"
     ? `<section class="panel mission" aria-label="${esc(m.goal)}"><h2>${esc(m.goal)}</h2><p>The split is ${m.jobs.length} jobs, more than 10. Approve it to start them.</p>${jobs(m)}
         <div class="actions"><button class="glass main" data-approve-m="${m.id}"${dis}>Approve split</button><button class="glass" data-drop-m="${m.id}"${dis}>Drop</button></div></section>`
@@ -385,8 +388,6 @@ main.addEventListener("change", (e) => {
 main.addEventListener("input", (e) => { if (e.target.id === "pnote") { S.pp.text = e.target.value; const b = $('[data-pact="add-note"]'); if (b) b.disabled = !S.pp.text.trim(); } });
 
 // ---- outputs ----
-const KIND = { answer: "Answer", change: "Change" };
-const STATE = { done: "Done", failed: "Failed", stopped: "Stopped", "needs-you": "Needs you" };
 const when = (ms) => new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
 const outId = () => Number(location.hash.split("/")[1]) || null;
 
@@ -395,16 +396,47 @@ const FRAME_CSS = `:root{color-scheme:dark}body{margin:0;padding:16px;background
 h1{font-size:17px;font-weight:600;margin:0 0 12px}p{margin:8px 0}figure{margin:12px 0;padding:12px;background:#2C2C2E;border-radius:6px}svg{max-width:100%;height:auto}
 svg.track text{fill:#fff;font-size:13px}.node{fill:#2C2C2E;stroke:rgba(255,255,255,.14)}.node.ok{fill:rgba(48,209,88,.18);stroke:#30D158}.node.bad{fill:rgba(255,105,97,.18);stroke:#FF6961}.node.warn{fill:rgba(255,214,10,.18);stroke:#FFD60A}.edge{stroke:#AEAEB2;stroke-width:2;fill:none}
 .stats{display:flex;gap:12px;flex-wrap:wrap}.stat{padding:8px 16px;background:#2C2C2E;border-radius:6px}.stat b{display:block;font-size:17px}.stat span{color:#AEAEB2}`;
-const frameDoc = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><style>${FRAME_CSS}</style>${html}`;
+// sandbox="" keeps scripts and top navigation out, but a link could still send the frame itself to a web page. So the page is cleaned before it is drawn:
+// nothing that loads, submits or navigates survives, and the frame's policy forbids it a second time.
+const GONE = "script,iframe,frame,frameset,object,embed,link,meta,base,form,audio,video,source,track,portal";
+const LINKS = ["href", "xlink:href", "src", "srcset", "action", "formaction", "poster", "data"];
+function sanitize(html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  t.content.querySelectorAll(GONE).forEach((n) => n.remove());
+  for (const n of [...t.content.querySelectorAll("*")]) {
+    if (n.localName === "a") {
+      const w = document.createElementNS(n.namespaceURI, n.namespaceURI === "http://www.w3.org/2000/svg" ? "g" : "span");
+      while (n.firstChild) w.appendChild(n.firstChild);
+      n.replaceWith(w);
+      continue;
+    }
+    for (const at of [...n.attributes]) {
+      const name = at.name.toLowerCase();
+      if (name.startsWith("on") || (LINKS.includes(name) && !/^\s*(data:image\/|#)/i.test(at.value))) n.removeAttribute(at.name);
+    }
+  }
+  return t.innerHTML;
+}
+const frameDoc = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
+const frameFor = (title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${esc(frameDoc(page))}"></iframe>`;
 
 async function loadPage(id) {
   if (S.out.pages[id] !== undefined) return;
   S.out.pages[id] = null;
   const r = await fetch(`/api/output?id=${id}`).then((x) => x.json()).catch(() => ({ error: "offline" }));
   S.out.pages[id] = r.html ?? { error: r.error };
+  if (S.ask.watch) renderAsk();
   if (screen() === "outputs") render();
 }
+// A page that failed to load is tried again when the person asks, selects its row, or Muster is reached again.
+const clearPageErrors = () => { for (const [id, p] of Object.entries(S.out.pages)) if (p && typeof p === "object") delete S.out.pages[id]; };
 
+// The Outputs screen keeps one shell and patches its slots, so a page the person is reading does not reload when the team's state refreshes.
+function patch(slot, html) {
+  const el = $(`#${slot}`);
+  if (el && S.out.last[slot] !== html) { el.innerHTML = html; S.out.last[slot] = html; }
+}
 function renderOutputs() {
   const list = S.data.outputs;
   const o = S.out;
@@ -415,21 +447,39 @@ function renderOutputs() {
   o.sel = list.some((x) => x.id === outId()) ? outId() : list.some((x) => x.id === o.sel) ? o.sel : list[0].id;
   const cur = list.find((x) => x.id === o.sel);
   loadPage(cur.id);
+  if (!$("#o-list")) {
+    o.last = {};
+    main.innerHTML = `<div class="head"><h1>Outputs</h1></div><div id="o-banner"></div>
+      <div class="split"><ul class="list panel" role="listbox" aria-label="Outputs" id="o-list"></ul>
+      <section class="detail outview panel" aria-label="Output"><div id="o-head"></div><div id="o-frame" class="outslot"></div><div id="o-foot"></div></section></div>`;
+  }
   const dis = S.offline ? " disabled" : "";
-  const rows = list.map((x) => `<li role="option" class="row" data-okey="${x.id}" aria-selected="${x.id === o.sel}" tabindex="${x.id === o.sel ? 0 : -1}">${x.seen ? "" : '<span class="vh">New: </span><span class="dot" aria-hidden="true"></span>'}<span class="ptitle">${esc(x.title)}</span><span class="muted">${KIND[x.kind]}</span></li>`).join("");
-  const page = o.pages[cur.id];
-  const frame = typeof page === "string"
-    ? `<iframe class="outframe" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(cur.title)}" srcdoc="${esc(frameDoc(page))}"></iframe>`
-    : page ? `<p class="err" role="alert">The page couldn't be loaded. Try again?</p>` : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`;
+  patch("o-banner", banner());
+  patch("o-list", list.map((x) => `<li role="option" class="row" data-okey="${x.id}" aria-selected="${x.id === o.sel}" tabindex="${x.id === o.sel ? 0 : -1}">${x.seen ? "" : '<span class="vh">New: </span><span class="dot" aria-hidden="true"></span>'}<span class="ptitle">${esc(x.title)}</span><span class="muted">${KIND[x.kind]}</span></li>`).join(""));
   const meta = [KIND[cur.kind], cur.project, STATE[cur.state] === "Done" ? null : STATE[cur.state], when(cur.at), cur.cost !== null ? money(cur.cost) : null].filter(Boolean).map(esc).join(" · ");
+  patch("o-head", `<h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${cur.note ? `<p class="verdict ${cur.state}" role="status">${esc(cur.note)}</p>` : ""}`);
+  const page = o.pages[cur.id];
+  // Muster's own note is above the frame, so what the agent drew can never read as the verdict.
+  patch("o-frame", typeof page === "string" ? frameFor(cur.title, page)
+    : page ? `<p class="err" role="alert">The page couldn't be loaded.</p><div class="actions"><button class="glass" data-oact="reload"${dis}>Try again</button></div>`
+    : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`);
   const asking = o.asking === cur.id;
   const follow = asking ? `<div class="note"><label for="ofollow">What do you want to know next?</label><textarea id="ofollow" rows="3">${esc(o.text)}</textarea></div>` : "";
   const err = o.errors[cur.id] ? `<p class="err" role="alert">${esc(o.errors[cur.id])}</p>` : "";
   const msg = o.msg ? `<p class="muted" role="status">${esc(o.msg)}</p>` : "";
-  main.innerHTML = `<div class="head"><h1>Outputs</h1></div>${banner()}
-    <div class="split"><ul class="list panel" role="listbox" aria-label="Outputs">${rows}</ul>
-    <section class="detail outview panel" aria-label="Output"><h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${frame}${follow}${msg}
-      <div class="actions"><button class="glass main" data-oact="seen"${dis}>Got it</button><button class="glass" data-oact="${asking ? "follow-yes" : "follow"}"${dis}>Ask a follow-up</button>${cur.kind === "answer" && cur.state === "done" ? `<button class="glass" data-oact="doc"${dis}>Save as a doc</button>` : ""}</div>${err}</section></div>`;
+  // The foot holds the follow-up box; it is rebuilt only when its words change, never while the person types.
+  patch("o-foot", `${follow}${msg}<div class="actions"><button class="glass main" data-oact="seen"${dis}>Got it</button><button class="glass" data-oact="${asking ? "follow-yes" : "follow"}"${dis}>Ask a follow-up</button>${cur.kind === "answer" && cur.state === "done" ? `<button class="glass" data-oact="doc"${dis}>Save as a doc</button>` : ""}</div>${err}`);
+}
+
+function pickOutput(id) {
+  const o = S.out;
+  o.sel = id;
+  o.asking = null;
+  o.msg = null;
+  if (o.pages[id] && typeof o.pages[id] === "object") delete o.pages[id];
+  if (location.hash.startsWith("#outputs/")) location.hash = "#outputs";
+  render();
+  $(`[data-okey="${id}"]`)?.focus();
 }
 
 async function outputAct(act) {
@@ -437,6 +487,7 @@ async function outputAct(act) {
   const id = o.sel;
   o.msg = null;
   delete o.errors[id];
+  if (act === "reload") { delete o.pages[id]; render(); return; }
   if (act === "follow") { o.asking = id; o.text = ""; render(); $("#ofollow")?.focus(); return; }
   if (S.offline) return;
   let r;
@@ -457,8 +508,16 @@ async function outputAct(act) {
 main.addEventListener("click", (e) => {
   const t = e.target.closest("[data-okey],[data-oact]");
   if (!t) return;
-  if (t.dataset.okey) { S.out.sel = Number(t.dataset.okey); S.out.asking = null; S.out.msg = null; if (location.hash.startsWith("#outputs/")) location.hash = "#outputs"; render(); $(`[data-okey="${S.out.sel}"]`)?.focus(); }
+  if (t.dataset.okey) pickOutput(Number(t.dataset.okey));
   else outputAct(t.dataset.oact);
+});
+main.addEventListener("keydown", (e) => {
+  const row = e.target.closest?.("[data-okey]");
+  if (!row || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+  e.preventDefault();
+  const ids = S.data.outputs.map((x) => x.id);
+  const next = ids[ids.indexOf(Number(row.dataset.okey)) + (e.key === "ArrowDown" ? 1 : -1)];
+  if (next !== undefined) pickOutput(next);
 });
 main.addEventListener("input", (e) => { if (e.target.id === "ofollow") S.out.text = e.target.value; });
 
@@ -474,11 +533,14 @@ function renderAsk() {
     askOut.innerHTML = `<div class="panel pick" role="group" aria-label="Pick a project"><p>Which project is this for?</p><p class="why">${esc(a.pick.why.replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, "."))}</p>
       ${chips ? `<div class="actions">${chips}<button type="button" class="glass" data-pick-go${a.chosen.size ? "" : " disabled"}>Start</button></div>` : ""}</div>`;
   } else if (a.watch) {
-    // The answer is a page on Outputs; the bar shows it is coming, then where it is.
+    // The drawn answer shows under the bar at once, with a link for each of the mission's outputs on Outputs.
     const done = S.data.outputs.filter((x) => x.mission === a.watch.mission);
-    askOut.innerHTML = done.length >= a.watch.answers
-      ? `<div class="panel answer" role="status"><a class="textlink" href="#outputs/${done[0].id}">${esc(done[0].title)}</a> is ready on Outputs.</div>`
-      : `<div class="panel answer" role="status" aria-label="Working on it"><div class="skel-row"></div></div>`;
+    if (done.length >= a.watch.answers) {
+      loadPage(done[0].id);
+      const page = S.out.pages[done[0].id];
+      const shown = typeof page === "string" ? frameFor(done[0].title, page, "askframe") : "";
+      askOut.innerHTML = `<div class="panel answer" role="status">${shown}<ul class="titles">${done.map((x) => `<li><a class="textlink" href="#outputs/${x.id}">${esc(x.title)}</a></li>`).join("")}</ul></div>`;
+    } else askOut.innerHTML = `<div class="panel answer" role="status" aria-label="Working on it"><div class="skel-row"></div></div>`;
   } else askOut.innerHTML = "";
 }
 async function ask(projects) {
@@ -794,6 +856,7 @@ function render() {
     return;
   }
   const keep = document.activeElement?.dataset?.key ?? document.activeElement?.dataset?.filter ?? document.activeElement?.dataset?.proj ?? document.activeElement?.id ?? null;
+  const keepOut = document.activeElement?.dataset?.okey ?? null;
   const sc = screen();
   const out = S.data.github.state === "expired";
   $(".side").hidden = out;
@@ -813,6 +876,7 @@ function render() {
     el?.focus();
     if (el?.type === "search") el.setSelectionRange(el.value.length, el.value.length);
   }
+  if (keepOut) $(`[data-okey="${keepOut}"]`)?.focus();
 }
 
 main.addEventListener("click", (e) => {
@@ -894,7 +958,7 @@ $("#collapse").addEventListener("click", () => {
   $("#collapse").setAttribute("aria-pressed", String(c));
 });
 addEventListener("hashchange", () => { S.confirm = S.noting = null; if (S.code && S.code.id !== codeId()) S.code = null; render(); });
-addEventListener("online", () => { S.offline = false; render(); });
+addEventListener("online", () => { S.offline = false; clearPageErrors(); render(); });
 addEventListener("offline", () => { S.offline = true; render(); });
 render();
 connect();

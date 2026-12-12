@@ -1145,6 +1145,7 @@ builder's calls, not asked, each open in design/screens/outputs.md:
 - States: empty "No outputs yet. Ask the bar something."; loading, error and offline use the Inbox's handling [A138]; a job that failed, was stopped or needs you has a page Muster writes (a three-step track ending in the state, with cost and time).
 - Ask bar: an Answer mission shows a loading line under the bar, then "<title> is ready on Outputs." with a link; the person stays on their screen. A mission with any Change job still opens the Planner.
 - Team's idle view says how many outputs are new instead of hiding them.
-- A Propose job in a plan makes a proposal on Proposals, and no task; its output is that proposal.
+- A Propose job in a plan is a task like the others: it brings options to Proposals and its output says they are ready.
 where: outputs build
 
+- Review repairs, same build: a job the Planner leaves without a valid label starts nothing and the bar says the answer could not be read; approving a proposal's option always builds; Propose jobs are tasks that count toward the split gate; an Answer job runs in a fresh locked space and its result is checked for any change, ignored files included; the ask bar shows the drawn answer under it with a link to every output of the mission; the Inbox detail links to the output page.

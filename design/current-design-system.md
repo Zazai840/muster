@@ -101,13 +101,13 @@ Built on `main`. Two regions: a sidebar on the left and the page on the right.
 +------------------+----------------------------------------------------+
 ```
 
-- The sidebar is 220 px. Items: **Inbox** (with a count of flagged results, hidden at zero), **Team**. At the foot: **Merged today** (a count, from the server) and **Settings**.
+- The sidebar is 220 px. Items: **Inbox** (with a count of flagged results, hidden at zero), **Team**. This overview is older than the later screens: the current sidebar and every screen's rules are in `DESIGN.md` and `design/screens/` (Inbox, Proposals, Outputs, Team, Planner, Spaces, Code, Settings). At the foot: **Merged today** (a count, from the server) and **Settings**.
 - The collapse button at the top of the sidebar toggles it to 64 px, icons only (labels are visually hidden; `aria-pressed` tracks state).
 - Under 900 px wide the sidebar is always 64 px, icons only. List and detail still sit side by side.
 - The page (`main`) fills the rest. It has padding 16 px and a 12 px gap between the heading, banner and content.
 - The app opens on **Inbox** (`#inbox` is the default hash). Each screen is a hash route: `#inbox`, `#team`, `#settings`.
 
-**Not in the sidebar yet:** Code. Proposals sits between Inbox and Team (`#proposals`). The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
+**Not in the sidebar yet:** Code. Proposals and Outputs sit between Inbox and Team (`#proposals`, `#outputs`); `design/screens/` has the current rules. The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
 
 ---
 

@@ -67,14 +67,26 @@ test("approving the picked option starts a mission; a held proposal can still be
   hold(store, id);
   assert.equal(store.proposal(id)!.state, "held");
   const started: number[] = [];
-  const r = await approveOption({ ...d, start: (m) => started.push(m), propose: async () => 0 }, id, 1, ["web"]);
+  const r = await approveOption({ ...d, start: (m) => started.push(m) }, id, 1, ["web"]);
   assert.equal(r.kind, "started");
   const p = store.proposal(id)!;
   assert.equal(p.state, "approved");
   assert.equal(p.picked, 1);
   assert.deepEqual(started, [p.mission_id]);
   assert.match(store.mission(p.mission_id!)!.jobs[0].goal, /Service/);
-  await assert.rejects(approveOption({ ...d, start: () => {}, propose: async () => 0 }, id, 0, ["web"]), /cannot be approved/);
+  await assert.rejects(approveOption({ ...d, start: () => {} }, id, 0, ["web"]), /cannot be approved/);
+});
+
+// Intent: finding proposal-approval-reclassifies-build - approving an option always builds, whatever label the Planner gives the request.
+test("approving an option makes Change jobs even when the Planner labels the request an answer or a proposal", async () => {
+  const { store, d } = setup();
+  const id = await propose(d, "A settings page");
+  const labelling = (kind: string): typeof d.agent => async (c) =>
+    c.role === "plan" ? { summary: JSON.stringify({ jobs: [{ goal: "Build the option", kind }, { goal: "Also draw it", kind: "propose" }] }), costUsd: 0, inputTokens: 0, outputTokens: 0 } : d.agent(c);
+  const r = await approveOption({ ...d, agent: labelling("answer"), start: () => {} }, id, 0, ["web"]);
+  assert.equal(r.kind, "started");
+  const kinds = store.mission((r as { mission: number }).mission)!.jobs.map((j) => j.kind);
+  assert.deepEqual(kinds, ["change", "change"]);
 });
 
 // Intent: A47 - a proposal that is ready, new or revised, notifies; the Settings switch turns it off.

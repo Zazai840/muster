@@ -84,7 +84,7 @@ test("tab goes sidebar, list, detail, actions, and focus shows the 2 px blue rin
   const { s, done } = await served(4);
   const page = await open(s.url);
   const seen: string[] = [];
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 16; i++) {
     await page.keyboard.press("Tab");
     seen.push(await page.evaluate(() => { const e = document.activeElement!; return e.closest("nav") ? "sidebar" : e.closest(".list") ? "list" : e.closest(".detail") ? (e.closest(".actions") ? "actions" : "detail") : "other"; }));
   }

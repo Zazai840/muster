@@ -67,6 +67,8 @@ test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   await ask(page, "show me how web works");
   await page.locator("#ask-out a").waitFor();
   assert.equal(await page.evaluate(() => location.hash), "", "an answer keeps the person where they are");
+  await page.locator("iframe.askframe").waitFor();
+  assert.equal(await page.frameLocator("iframe.askframe").locator("h1").innerText(), "How it reads", "the answer is drawn under the bar, not only linked");
   await shot(page, "ask-output-ready-1280-dark");
   await page.locator("#ask-out a").click();
   const frame = page.locator("iframe.outframe");
@@ -74,7 +76,7 @@ test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   assert.equal(await frame.getAttribute("sandbox"), "");
   const doc = page.frameLocator("iframe.outframe");
   await doc.locator("svg").first().waitFor();
-  assert.equal(await doc.locator("h1").innerText(), "show me how web works");
+  assert.equal(await doc.locator("h1").innerText(), "How it reads");
   assert.equal(await page.locator("#n-outputs").innerText(), "1");
   await shot(page, "outputs-page-1280-dark");
   await page.getByRole("button", { name: "Got it" }).click();
@@ -109,9 +111,11 @@ test("a script inside an output page does not run", async (t) => {
   const db = new DatabaseSync(join(process.env.E2E_HOME!, "muster.db"));
   db.prepare("UPDATE tasks SET output=? WHERE id=?").run(`<p id="p">hostile</p><script>document.getElementById("p").dataset.ran="1"; fetch("/api/state")</script>`, id);
   db.close();
+  // A new load, so the page the bar already drew is not the one cached.
   await page.evaluate((i) => (location.hash = `#outputs/${i}`), id);
+  await page.reload();
   await page.locator("iframe.outframe").waitFor();
-  const frame = page.frames().find((f) => f !== page.mainFrame())!;
+  const frame = (await page.locator("iframe.outframe").elementHandle().then((h) => h!.contentFrame()))!;
   await frame.locator("#p").waitFor();
   assert.equal(await frame.evaluate(() => document.getElementById("p")!.dataset.ran ?? null), null);
 });
@@ -179,4 +183,79 @@ test("light mode and 880 px width pass the accessibility audit with the bar and 
   await shot(page, "planner-880-light");
   assert.deepEqual(await violations(page), []);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+async function hostile(s: Awaited<ReturnType<typeof served>>, page: Page, html: string) {
+  const id = (await (await fetch(`http://127.0.0.1:${s.port}/api/state`, { headers: { cookie: `muster=${s.token}` } })).json()).outputs[0].id;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(process.env.E2E_HOME!, "muster.db"));
+  db.prepare("UPDATE tasks SET output=? WHERE id=?").run(html, id);
+  db.close();
+  // A new load, so the page the bar already drew is not the one cached.
+  await page.evaluate((i) => (location.hash = `#outputs/${i}`), id);
+  await page.reload();
+  await page.locator("iframe.outframe").waitFor();
+  return (await page.locator("iframe.outframe").elementHandle().then((h) => h!.contentFrame()))!;
+}
+
+// Intent: finding output-frame-network - a link or form in an agent's page cannot send the frame to the web.
+test("a link in an output page does not navigate the frame", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out a").waitFor();
+  const requests: string[] = [];
+  page.on("request", (r) => { if (r.url().startsWith("http://127.0.0.1:9")) requests.push(r.url()); });
+  const frame = await hostile(s, page, `<p id="p">hostile</p><a id="l" href="http://127.0.0.1:9/x">go</a><svg viewBox="0 0 20 20" width="40"><a id="sl" href="http://127.0.0.1:9/y"><rect id="r" width="20" height="20"/></a></svg><form action="http://127.0.0.1:9/z"><button id="b">send</button></form><img src="http://127.0.0.1:9/i.png"><meta http-equiv="refresh" content="0;url=http://127.0.0.1:9/m">`);
+  await frame.locator("#p").waitFor();
+  assert.equal(await frame.locator("body a, body form, body img[src], body meta").count(), 0, "navigating parts are gone");
+  await frame.getByText("go", { exact: true }).click();
+  await frame.locator("#r").click({ force: true });
+  await page.waitForTimeout(300);
+  assert.equal(await frame.locator("#p").innerText(), "hostile", "the frame still shows its page");
+  assert.deepEqual(requests, [], "nothing reached outside the window");
+});
+
+// Intent: finding output-keyboard - the arrow keys move between outputs, and the page being read stays mounted while the team's state refreshes.
+test("arrow keys move between outputs and a refresh does not reload the page", async (t) => {
+  process.env.MUSTER_FAKE_MS = "1";
+  t.after(() => { delete process.env.MUSTER_FAKE_MS; });
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "@web show me one; show me two");
+  await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((st) => st.outputs.length === 2));
+  await page.evaluate(() => (location.hash = "#outputs"));
+  const rows = page.locator('[data-okey]');
+  await rows.first().focus();
+  await page.locator("iframe.outframe").waitFor();
+  await page.evaluate(() => ((window as any).kept = document.querySelector("iframe.outframe")));
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await rows.nth(1).getAttribute("aria-selected"), "true");
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement).dataset.okey), await rows.nth(1).getAttribute("data-okey"), "focus follows the selection");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await rows.first().getAttribute("aria-selected"), "true");
+  await page.waitForFunction(() => document.querySelector("iframe.outframe"));
+  await page.evaluate(() => ((window as any).kept = document.querySelector("iframe.outframe")));
+  // Reading the other output changes the state the window receives.
+  const other = await rows.nth(1).getAttribute("data-okey");
+  await page.evaluate((id) => fetch("/api/outputs/seen", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: Number(id) }) }), other);
+  await page.waitForFunction(() => document.querySelectorAll(".dot").length === 1);
+  assert.equal(await page.evaluate(() => (window as any).kept === document.querySelector("iframe.outframe")), true, "the frame was replaced by a refresh");
+});
+
+// Intent: finding output-load-never-retries - a page that failed to load can be tried again, and a loaded page then draws.
+test("a failed page load offers Try again", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out a").waitFor();
+  const fresh = await open(s.url, { hash: "#outputs" });
+  await fresh.close();
+  const p2 = await open(s.url);
+  await p2.route("**/api/output*", (r) => r.abort());
+  await p2.evaluate(() => (location.hash = "#outputs"));
+  await p2.getByRole("button", { name: "Try again" }).waitFor();
+  await p2.unroute("**/api/output*");
+  await p2.getByRole("button", { name: "Try again" }).click();
+  await p2.locator("iframe.outframe").waitFor();
 });

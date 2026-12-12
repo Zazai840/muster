@@ -151,7 +151,7 @@ export async function approveOption(d: AskDeps, id: number, option: number, proj
   if (!o) throw new Error("Pick an option first.");
   const notes = p.notes.filter((n) => n.option === option);
   const request = `Build: ${p.goal}\n\nChosen option: ${o.title}. ${o.summary}${notes.length ? `\n\nNotes to keep:\n${notes.map((n) => `- ${n.target}: ${n.text}`).join("\n")}` : ""}\n\nBuild this option.`;
-  const reply = await askBar(d, request, projects);
+  const reply = await askBar(d, request, projects, { forceChange: true });
   if (reply.kind === "started" || reply.kind === "proposed") d.store.setProposal(id, "approved", { picked: option, mission_id: reply.mission });
   return reply;
 }

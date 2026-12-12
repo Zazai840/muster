@@ -113,7 +113,7 @@ export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; stat
   `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT.principal}\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}${rulesBlock(rules)}`;
 
 export const buildFixPrompt = (brief: string, level: Level, findings: string[], rules?: string) =>
-  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\n${reportFormat(level)}${rulesBlock(rules)}`;
+  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\n${OUTPUT_BRIEF}\n\n${reportFormat(level)}${rulesBlock(rules)}`;
 
 export interface ReviewRead {
   kind: "pass" | "auto-fix" | "invalid";

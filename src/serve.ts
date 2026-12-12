@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join, extname } from "node:path";
-import { Store, activeMerge, musterHome, type Task } from "./db.ts";
+import { Store, activeMerge, musterHome, type Kind, type Task } from "./db.ts";
 import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
 import { diffOf } from "./diff.ts";
@@ -110,7 +110,7 @@ export interface MissionView {
   goal: string;
   state: "proposed" | "started";
   /** `id` is null while the split waits for approval: no task exists yet. */
-  jobs: { id: number | null; title: string; project: string; state: string }[];
+  jobs: { id: number | null; title: string; project: string; kind: Kind; state: string }[];
   counts: Counts | null;
 }
 
@@ -146,10 +146,10 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
   const outputs = tasks.flatMap((t) => outputFor(t, missionOfRun.get(t.run_id) ?? null) ?? []).sort((a, b) => b.at - a.at || b.id - a.id);
   const missions = store.missions().flatMap((m): MissionView[] => {
     if (m.state === "dropped") return [];
-    if (m.state === "proposed") return [{ id: m.id, goal: m.goal, state: "proposed", jobs: m.jobs.map((j) => ({ id: null, title: j.goal, project: j.project!, state: "Proposed" })), counts: null }];
-    const jobs = store.tasks(m.run_id!).map((t) => ({ id: t.id, title: row.get(t.id)!.job, project: t.project!, state: row.get(t.id)!.state }));
+    if (m.state === "proposed") return [{ id: m.id, goal: m.goal, state: "proposed", jobs: m.jobs.map((j) => ({ id: null, title: j.goal, project: j.project!, kind: j.kind ?? "change", state: "Proposed" })), counts: null }];
+    const jobs = store.tasks(m.run_id!).map((t) => ({ id: t.id, title: row.get(t.id)!.job, project: t.project!, kind: t.kind, state: row.get(t.id)!.state }));
     const counts = progress(jobs.map((j) => j.state));
-    // A finished mission leaves the list; its results live in the Inbox and Team [A174].
+    // A finished mission leaves the list; its results live in the Inbox, Outputs and Team [A174].
     return counts.finished ? [] : [{ id: m.id, goal: m.goal, state: "started", jobs, counts }];
   });
   const today = startOfToday();
@@ -442,7 +442,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
           refresh();
           return send(res, 200, { kind: "proposal", proposal });
         }
-        const r = await askBar({ store: o.store, agent, agentName, start, propose: (g) => propose({ store: o.store, agent, agentName }, g) }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+        const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
         refresh();
         return send(res, 200, r);
       }
@@ -456,7 +456,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         const agent = (o.agents ?? AGENTS)[agentName];
         if (!agent) throw new Error(`unknown agent: ${agentName}`);
         if (body.kind !== "answer" && body.kind !== "change") throw new Error("A follow-up is an answer or a change.");
-        await followUp({ store: o.store, agent, agentName, start, propose: (g) => propose({ store: o.store, agent, agentName }, g) }, id, body.kind, String(body.text ?? ""));
+        await followUp({ store: o.store, agent, agentName, start }, id, body.kind, String(body.text ?? ""));
         refresh();
         return send(res, 200, { ok: true });
       }
@@ -481,7 +481,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
           if (approving.has(id)) throw new Error("This proposal is already being approved.");
           approving.add(id);
           try {
-            const r = await approveOption({ ...deps, start, propose: (g) => propose(deps, g) }, id, Number(body.option), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+            const r = await approveOption({ ...deps, start }, id, Number(body.option), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
             refresh();
             return send(res, 200, r);
           } finally {

@@ -72,11 +72,16 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
     return { summary: "Kept both sides.", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   }
   if (role === "answer") {
-    // NOANSWER sends no words and no page; CHANGES breaks the read-only rule.
+    // NOANSWER sends no words and no page; CHANGES writes plainly (the read-only space refuses); SNEAK and SNEAKLOG unlock the
+    // space first, then change a tracked file or write an ignored one; PAGEONLY sends a page and no words outside it.
     if (goal.includes("CHANGES")) writeFileSync(`${cwd}/${file}`, goal + "\n");
+    if (goal.includes("SNEAK")) {
+      (await import("node:child_process")).execFileSync("chmod", ["-R", "u+w", cwd]);
+      writeFileSync(goal.includes("SNEAKLOG") ? `${cwd}/x.log` : `${cwd}/README.md`, "changed\n");
+    }
     if (goal.includes("NOANSWER")) return { summary: "", costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
-    const page = `<muster-output><h1>${goal.replace(/[<&]/g, "")}</h1><svg viewBox="0 0 120 40" width="240"><rect x="4" y="8" width="40" height="24" rx="6" fill="#2C2C2E"/><path d="M48 20h24" stroke="#30D158"/><rect x="76" y="8" width="40" height="24" rx="6" fill="#30D158"/></svg><p>Answer: ${goal.replace(/[<&]/g, "")}</p></muster-output>`;
-    return { summary: `${page}\nAnswer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+    const page = `<muster-output><h1>How it reads</h1><svg viewBox="0 0 260 44" width="100%" role="img" aria-label="Ask, then read, then answer"><rect x="4" y="6" width="70" height="32" rx="6" fill="#2C2C2E"/><text x="39" y="26" text-anchor="middle" fill="#fff">Ask</text><path d="M78 22h24" stroke="#30D158"/><rect x="104" y="6" width="70" height="32" rx="6" fill="#2C2C2E"/><text x="139" y="26" text-anchor="middle" fill="#fff">Read</text><path d="M178 22h24" stroke="#30D158"/><rect x="204" y="6" width="52" height="32" rx="6" fill="#30D158"/><text x="230" y="26" text-anchor="middle" fill="#1C1C1E">Answer</text></svg><p>The agent read the project to answer.</p></muster-output>`;
+    return { summary: goal.includes("PAGEONLY") ? page : `${page}\nAnswer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
   }
   // Splits the brief at semicolons, so a test names its jobs; a job opening "propose" or a question word is labelled as the Planner would label it.
   if (role === "plan") {
@@ -136,7 +141,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       return child;
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
-    const readOnly = role === "route" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" || role === "answer" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
+    const readOnly = role === "route" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : role === "answer" ? { tools: ["Read", "Grep", "Glob"] } : {};
     const run = async (resumeId?: string): Promise<AgentResult> => {
       const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess, ...(resumeId && { resume: resumeId }) };
       for await (const m of query({ prompt: goal, options })) {

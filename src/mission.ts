@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { Agent, AgentResult } from "./agents.ts";
 import type { Kind, Routed, Store } from "./db.ts";
+import { plainText } from "./page.ts";
 import { routeLines, type Route } from "./route.ts";
 import { outputFor } from "./output.ts";
 import { currentCommit } from "./space.ts";
@@ -31,8 +32,12 @@ export interface Job {
   kind: JobKind;
 }
 
-/** Reads the planner's answer; null when it is not usable, so the caller falls back to one job per project. */
-export function readPlan(text: string, projects: string[]): Job[] | null {
+/**
+ * Reads the planner's answer; null when it is not usable. Every job must carry a valid label: a missing or unknown one
+ * is refused, never guessed, so an unclassified ask cannot start a job that writes. `defaultKind` is for a request
+ * whose kind the person already chose (an approved option builds).
+ */
+export function readPlan(text: string, projects: string[], defaultKind?: JobKind): Job[] | null {
   const json = /\{[\s\S]*\}/.exec(text)?.[0];
   if (!json) return null;
   let a: { jobs?: unknown };
@@ -45,11 +50,10 @@ export function readPlan(text: string, projects: string[]): Job[] | null {
   const jobs: Job[] = [];
   for (const j of a.jobs as { goal?: unknown; project?: unknown; kind?: unknown }[]) {
     if (typeof j?.goal !== "string" || !j.goal.trim()) return null;
-    // A plan with no label reads as a change, as every job did before kinds; an unknown label is refused, not guessed at.
-    if (j.kind !== undefined && (typeof j.kind !== "string" || !KINDS.includes(j.kind))) return null;
+    if (j.kind === undefined ? !defaultKind : typeof j.kind !== "string" || !KINDS.includes(j.kind)) return null;
     const project = projects.length === 1 ? projects[0] : projects.find((p) => p === j.project);
     if (!project) return null;
-    jobs.push({ goal: j.goal.trim(), project, kind: (j.kind as JobKind | undefined) ?? "change" });
+    jobs.push({ goal: j.goal.trim(), project, kind: (j.kind as JobKind | undefined) ?? defaultKind! });
   }
   return jobs;
 }
@@ -83,9 +87,7 @@ export type Reply =
   | { kind: "pick"; why: string; projects: string[] }
   /** `answers` counts the mission's Answer jobs: their pages appear on Outputs, and the bar says so. */
   | { kind: "started"; mission: number; answers: number; jobs: number }
-  | { kind: "proposed"; mission: number }
-  /** The plan held only Propose jobs: their options are on Proposals. */
-  | { kind: "proposal"; proposal: number };
+  | { kind: "proposed"; mission: number };
 
 export interface AskDeps {
   store: Store;
@@ -93,8 +95,6 @@ export interface AskDeps {
   agentName: string;
   /** Turns a mission into a run and drives it. */
   start(missionId: number): void;
-  /** Asks an agent for options to compare; returns the proposal's id. */
-  propose(goal: string): Promise<number>;
 }
 
 const sum = (a: number | null | undefined, b: number | null | undefined) => (a == null && b == null ? null : (a ?? 0) + (b ?? 0));
@@ -109,7 +109,7 @@ const addUsage = (u: Routed["usage"], r: AgentResult): NonNullable<Routed["usage
  * Planner labels Answer, Change or Propose, and either started at once or, past BIG_MISSION jobs, proposed.
  * Every job's result reaches the person as an output. Nothing starts while the project is unsure [A135].
  */
-export async function askBar(d: AskDeps, text: string, picked?: string[]): Promise<Reply> {
+export async function askBar(d: AskDeps, text: string, picked?: string[], opts: { forceChange?: boolean } = {}): Promise<Reply> {
   text = text.trim();
   if (!text) throw new Error("Ask something first.");
   const { store, agent } = d;
@@ -136,16 +136,19 @@ export async function askBar(d: AskDeps, text: string, picked?: string[]): Promi
 
   const plan = await agent({ goal: planPrompt(goal, chosen), brief: goal, role: "plan", ...quiet });
   usage = addUsage(usage, plan);
-  const jobs: Job[] =
-    readPlan(plan.summary, chosen) ??
-    chosen.map((project) => ({ goal: chosen.length > 1 ? `${goal}\n\n(This request needs ${chosen.join(" and ")}. Do only the part that belongs in ${project}.)` : goal, project, kind: "change" as const }));
-  // Propose jobs bring options to Proposals at once; the rest become the mission's tasks.
-  let proposal: number | undefined;
-  for (const j of jobs.filter((j) => j.kind === "propose")) proposal ??= await d.propose(j.goal);
-  const work = jobs.filter((j) => j.kind !== "propose");
-  if (!work.length) return { kind: "proposal", proposal: proposal! };
+  const fallback = () => chosen.map((project) => ({ goal: chosen.length > 1 ? `${goal}\n\n(This request needs ${chosen.join(" and ")}. Do only the part that belongs in ${project}.)` : goal, project, kind: "change" as const }));
+  let jobs: Job[];
+  if (opts.forceChange) {
+    // The person already picked what to build: every job changes files, whatever the Planner labels it.
+    jobs = (readPlan(plan.summary, chosen, "change") ?? fallback()).map((j) => ({ ...j, kind: "change" as const }));
+  } else {
+    const read = readPlan(plan.summary, chosen);
+    if (!read) throw new Error("The planner's answer could not be read. Try again?");
+    jobs = read;
+  }
+  // Propose jobs are tasks too: they run with the rest, bring options to Proposals, and count toward the split gate.
   const tasks: Routed[] = await Promise.all(
-    work.map(async (j, i) => ({ goal: j.goal, level: "default" as const, kind: j.kind as Kind, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, usage: i === 0 ? usage : undefined })),
+    jobs.map(async (j, i) => ({ goal: j.goal, level: "default" as const, kind: j.kind as Kind, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, usage: i === 0 ? usage : undefined })),
   );
   const id = store.addMission(goal, tasks, d.agentName);
   if (tasks.length > BIG_MISSION) return { kind: "proposed", mission: id };
@@ -161,7 +164,9 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!project) throw new Error("That project is no longer in Muster.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
-  const goal = `${ask}\n\nThis follows an earlier job: "${t.goal}". Its result was:\n${(t.result ?? "").slice(0, 4000)}`;
+  // A page-only answer has no words of its own: the follow-up gets the page's text.
+  const content = (t.result?.trim() || plainText(t.output ?? "")).slice(0, 20_000);
+  const goal = `${ask}\n\nThis follows an earlier job: "${t.goal}". Its result was:\n${content}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" } };
   const mission = d.store.addMission(ask, [job], d.agentName);
   d.start(mission);

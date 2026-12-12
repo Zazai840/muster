@@ -1,12 +1,16 @@
 import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { sharedProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
+import { sharedProvider, deleteBranch, fileAtCommit, git, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildAnswerPrompt, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
 import { splitOutput } from "./page.ts";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { proposePrompt, readOptions } from "./proposals.ts";
 import { join } from "node:path";
 
 /** What the scheduler needs to know of each project a run's tasks name. */
@@ -26,6 +30,8 @@ export interface FleetOptions {
 
 /** Most code-agent attempts per task to reach the held-out bar. */
 const ROUNDS = 3;
+const READ_ONLY_BROKEN = "The agent tried to change files in a read-only space, so its answer was thrown away.";
+const exec = promisify(execFile);
 
 const sum = (a: number | null, b: number | null | undefined) => (a === null && (b ?? null) === null ? null : (a ?? 0) + (b ?? 0));
 
@@ -127,12 +133,39 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         return a;
       };
 
-      if (t.kind === "answer") {
-        // A read-only space: the agent may look but not change. A changed space fails the job, so an Answer never leaves a branch to merge.
-        space = await provider.create(t.id, base, "", t.space ?? undefined);
-        const r = await call({ goal: buildAnswerPrompt(t.goal), brief: t.goal, role: "answer", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid });
+      if (t.kind === "propose") {
+        // Options are drawn on Proposals; nothing is built, so no space is made.
+        const r = await call({ goal: proposePrompt(t.goal), brief: t.goal, role: "propose", cwd: realpathSync(tmpdir()), signal: ac.signal, isolated: false, onPid });
         ac.signal.throwIfAborted();
-        if ((await space.changes(base)).length) throw new Error("The agent changed files in a read-only space, so its answer was thrown away.");
+        const options = readOptions(r.summary);
+        if (!options) throw new Error("The agent's options could not be read.");
+        store.addProposal(t.goal, options, run.agent);
+        store.update(t.id, { status: "done", branch: null, result: "Options are ready on Proposals.", cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
+        store.event(t.id, "done-no-changes");
+        return;
+      }
+
+      if (t.kind === "answer") {
+        // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
+        space = await provider.create(t.id, base, "-answer");
+        const dir = space.path;
+        const chmod = (mode: string) => (process.platform === "win32" ? Promise.resolve() : exec("chmod", ["-R", mode, dir]));
+        let r!: AgentResult;
+        await chmod("a-w");
+        try {
+          try {
+            r = await call({ goal: buildAnswerPrompt(t.goal), brief: t.goal, role: "answer", cwd: dir, signal: ac.signal, isolated: space.isolated, onPid });
+          } catch (e) {
+            if (!ac.signal.aborted && /EACCES|EPERM|permission denied|read-only file system/i.test(String((e as Error).message))) throw new Error(READ_ONLY_BROKEN);
+            throw e;
+          }
+        } finally {
+          await chmod("u+w");
+        }
+        ac.signal.throwIfAborted();
+        // --ignored: an ignored file is a change too. A moved HEAD is one as well.
+        const touched = (await git(dir, "status", "--porcelain", "--ignored")).stdout.trim() || (await space.head()) !== base;
+        if (touched) throw new Error(READ_ONLY_BROKEN);
         const { text, page } = splitOutput(r.summary);
         store.update(t.id, { status: "done", branch: null, result: text, output: page, cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
         store.event(t.id, "done-no-changes");
@@ -172,8 +205,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       }
 
       // The page leaves the message first, so the report parses and reads as before.
-      const { text: said, page } = splitOutput(res.summary);
+      const { text: said, page: firstPage } = splitOutput(res.summary);
       res = { ...res, summary: said };
+      // Careful repairs rewrite the work after this message; the page shown is the newest one, and none when the last repair sent none.
+      let page = firstPage;
       let tests = await testChanges(space, base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
@@ -185,7 +220,12 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         const sp = space;
         ({ review, gate } = await carefulReview({
           taskId: t.id, brief: t.goal, level: t.level, base, report: res.summary, rules: (r) => rulesFor(agentName(r)), space: sp, provider,
-          build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
+          build: async (prompt) => {
+            const r = await call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior"));
+            const split = splitOutput(r.summary);
+            page = split.page;
+            return { ...r, summary: split.text };
+          },
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
           commit: (m) => sp.commit(branch, m),
           gate: runTheGate,

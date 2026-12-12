@@ -33,7 +33,7 @@ function proofLine(f: Facts): string | null {
 }
 
 /** Why a result needs the person, as a sentence; undefined for one that does not. */
-function flagFor(t: Task, f: Facts): string | undefined {
+export function flagFor(t: Task, f: Facts): string | undefined {
   if (f.returned) return `Flagged: ${f.returned}`;
   if (f.review && f.review.state !== "passed") return `Flagged: ${f.review.reason ?? "the review needs you"}.`.replace(/\.\.$/, ".");
   if (f.gate.state === "failed") return "Flagged: the checks fail.";

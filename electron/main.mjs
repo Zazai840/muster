@@ -41,6 +41,10 @@ const url = () => `http://127.0.0.1:${svc.port}/?token=${svc.token}`;
 function openWindow() {
   if (win && !win.isDestroyed()) return win.show();
   win = new BrowserWindow({ width: 1280, height: 800, minWidth: 640, minHeight: 480, title: "Muster", show: !smoke || process.argv.includes("--show") });
+  // A page in an Outputs frame may carry a link; the frame may show its own page and nothing else.
+  win.webContents.on("will-frame-navigate", (e) => {
+    if (!e.isMainFrame && !/^about:(srcdoc|blank)/.test(e.url)) e.preventDefault();
+  });
   win.loadURL(url());
   win.on("closed", () => (win = null));
   return win;

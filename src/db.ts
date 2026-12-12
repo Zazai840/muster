@@ -35,7 +35,7 @@ export interface Routed {
 }
 
 /** What a job is for: an Answer reads the project and changes nothing; a Change builds on a branch. */
-export type Kind = "answer" | "change";
+export type Kind = "answer" | "change" | "propose";
 
 export type Status = "pending" | "running" | "done" | "needs-you" | "failed" | "killed";
 
@@ -266,8 +266,10 @@ export class Store {
     this.db.prepare("UPDATE runs SET pid=?, pid_started=? WHERE id=?").run(pid, pid === null ? null : procStart(pid), id);
   }
 
+  /** Every task of a run without its page: pages can be large and this is read on every poll. `task(id)` has the page. */
   tasks(runId: number): Task[] {
-    return this.db.prepare("SELECT * FROM tasks WHERE run_id=? ORDER BY id").all(runId) as unknown as Task[];
+    const cols = (this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name).filter((n) => n !== "output");
+    return this.db.prepare(`SELECT ${cols.join(", ")}, NULL AS output FROM tasks WHERE run_id=? ORDER BY id`).all(runId) as unknown as Task[];
   }
 
   task(id: number): Task | undefined {
