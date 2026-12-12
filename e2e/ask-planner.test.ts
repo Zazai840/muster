@@ -368,7 +368,7 @@ test("a split dropped before the ask answers does not leave the bar waiting", as
   await ask(page, `@web show me one; ${Array.from({ length: 11 }, (_, i) => `job number ${i + 1}`).join("; ")}`);
   await page.waitForFunction(() => fetch("/api/state").then((x) => x.json()).then((st) => st.droppedMissions.length === 1));
   await new Promise((r) => setTimeout(r, 500));
-  assert.equal(await page.locator("#ask-out").innerText(), "", "the bar kept waiting on a dropped split");
+  assert.equal(await page.getByRole("status", { name: "Working on it" }).count(), 0, "the bar kept waiting on a dropped split");
   assert.equal(await page.getByRole("button", { name: "Approve split" }).count(), 0);
 });
 
