@@ -27,6 +27,7 @@ asked: Where do agents run?
 picked: cloud sandboxes, one per agent
 said: "Cloud sandboxes, one per agent" (Muster plan card, runs_on)
 from card: Muster plan card, confirmed in round 1 step 0
+refined by: A197 (cloud is out of scope; spaces stay local)
 
 ## A5 · prepare · 2026-12-11
 asked: Which agents?
@@ -1198,3 +1199,19 @@ shown: inside the bar before ⌘K; a line under the bar (none recommended)
 picked: Inside the bar, right side before ⌘K
 where: card intent-chip-questions (question 3)
 note: shown only while the bar holds words. A leading @project is ignored when guessing. Builder's call: a rounded pill in the bar's glass look, same text size.
+
+## A196 · free tool · 2026-12-12
+asked: Should Muster be released as a free tool, and what should it compete on?
+shown: free tool, compete on visibility and trust (recommended); paid tool; free tool, compete on where agents run
+picked: Free tool, compete on visibility and trust
+said: "i want to release it as a free tool ... we jsut want better visibility and trust than whats available out there" (MUST-41 plan card, free-release step)
+where: card MUST-41 plan (record-free-tool step)
+note: the standing direction d:d-1lmtib says the same. Muster is free to use, with no billing or plans. Trust is shown as proof on each finished job, not the agent's word.
+
+## A197 · free tool · 2026-12-12
+asked: Where do agents run? (refines A4)
+shown: A · scrap cloud, keep Docker as an optional local space after the first release (recommended); B · worktrees only, cloud dropped for good; C · keep cloud planned as the first step toward it
+picked: A · Scrap cloud; keep Docker as an optional local space after the first release
+said: "maybe scrap the idea for cloud agents" (MUST-41 captain words)
+where: card MUST-41 plan (cloud question)
+note: refines A4. Cloud sandboxes and cloud agents are out of scope; spaces stay local for the first release, and Docker may follow later as an optional local space.
