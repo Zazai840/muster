@@ -440,13 +440,16 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         const agent = (o.agents ?? AGENTS)[agentName];
         if (!agent) throw new Error(`unknown agent: ${agentName}`);
         // "Propose ..." asks an agent for options to compare instead of starting work.
-        const asked = /^propose\b[:\s]*(.*)$/is.exec(String(body.text ?? "").trim());
+        // The ask bar's chip sends the kind the person chose; without one, the words decide as before.
+        const kind = body.kind === undefined ? undefined : (["answer", "change", "propose"] as const).find((k) => k === body.kind);
+        if (body.kind !== undefined && !kind) throw new Error("The kind is Answer, Change or Propose.");
+        const asked = kind === "propose" ? ([, String(body.text ?? "").trim().replace(/^propose\b[:\s]*/i, "")] as const) : kind ? null : /^propose\b[:\s]*(.*)$/is.exec(String(body.text ?? "").trim());
         if (asked) {
           const proposal = await propose({ store: o.store, agent, agentName }, asked[1]);
           refresh();
           return send(res, 200, { kind: "proposal", proposal });
         }
-        const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+        const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined, { kind: kind as "answer" | "change" | undefined });
         refresh();
         return send(res, 200, r);
       }

@@ -388,14 +388,13 @@ test("a failed page load offers Try again", async (t) => {
   await p2.locator("iframe.outframe").waitFor();
 });
 
-// Intent: finding ask-bar-only-links - every Answer of a mission is drawn under the bar, also when the rest of the mission opens the Planner.
-test("a mixed mission draws its answers under the bar and still opens the Planner", async (t) => {
+// Intent: finding ask-bar-only-links - every Answer of a mission is drawn under the bar, each with a link to its output. A line from the bar has one kind (the chip decides), so the mission is all Answers.
+test("a mission of several answers draws each under the bar with its link", async (t) => {
   const s = await served(t);
   const page = await open(s.url);
-  await ask(page, "@web show me one; show me two; add a limiter");
-  await page.waitForFunction(() => location.hash === "#planner");
+  await ask(page, "@web show me one; show me two");
   await page.waitForFunction(() => document.querySelectorAll("iframe.askframe").length === 2, undefined, { timeout: 15000 });
-  await page.waitForFunction(() => document.querySelectorAll("#ask-out a").length === 3, undefined, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll("#ask-out a").length === 2, undefined, { timeout: 15000 });
   for (const f of await page.locator("iframe.askframe").all()) assert.equal(await f.contentFrame()!.locator("h1").innerText(), "How Muster works");
 });
 
@@ -420,8 +419,8 @@ test("the answer under the bar stays mounted through a refresh and can retry a f
 test("a Propose output opens its own options", async (t) => {
   const s = await served(t);
   const page = await open(s.url);
-  await ask(page, "@web propose a settings page; add a limiter");
-  await page.waitForFunction(() => location.hash === "#planner");
+  // The bar gives a whole line one kind, so a Planner-labelled mix is started through the service, as an approved split would be.
+  await page.evaluate(() => fetch("/api/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "@web propose a settings page; add a limiter" }) }));
   await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((st) => st.outputs.some((o: any) => o.kind === "propose")), undefined, { timeout: 15000 });
   await page.evaluate(() => (location.hash = "#outputs"));
   await page.locator("[data-okey]").first().waitFor();
@@ -765,4 +764,38 @@ test("Ask a follow-up and Save as a doc carry the text the window displays", asy
     }
   }
   store.close();
+});
+
+// Intent: the captain's choice of an ask-bar chip - the bar names Answer, Change or Propose for the typed line before it starts, ⌘J switches it, and the choice reaches every job.
+test("the bar's chip names what the line will start and ⌘J switches it", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  const chip = page.locator("#ask-kind");
+  assert.equal(await chip.isHidden(), true, "no chip for an empty bar");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("@web show me how muster works");
+  assert.equal(await chip.innerText(), "Answer");
+  await shot(page, "chip-answer");
+  await page.keyboard.press("Control+j");
+  assert.equal(await chip.innerText(), "Change");
+  await page.keyboard.press("Control+j");
+  assert.equal(await chip.innerText(), "Propose");
+  await page.keyboard.type("!");
+  assert.equal(await chip.innerText(), "Propose", "a switched chip keeps the person's choice while they type");
+  await page.keyboard.press("Control+j");
+  assert.equal(await chip.innerText(), "Answer", "the three kinds cycle");
+  await page.keyboard.press("Control+j");
+  assert.equal(await chip.innerText(), "Change");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => location.hash === "#planner");
+  const tasks = await page.evaluate(() => fetch("/api/state").then((r) => r.json()).then((st) => st.missions.flatMap((m: any) => m.jobs.map((j: any) => j.kind))));
+  assert.deepEqual(tasks, ["change"]);
+  assert.equal(await chip.isHidden(), true, "the chip leaves with the line");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("@web add a limiter");
+  assert.equal(await chip.innerText(), "Change", "the next line is guessed afresh");
+  await page.evaluate(() => (document.querySelector("#ask-text") as HTMLInputElement).blur());
+  await chip.click();
+  assert.equal(await chip.innerText(), "Propose", "pressing the chip also switches it");
+  assert.deepEqual(await violations(page), []);
 });

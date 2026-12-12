@@ -155,7 +155,7 @@ export async function approveOption(d: AskDeps, id: number, option: number, proj
   const request = `Build: ${p.goal}\n\nChosen option: ${o.title}. ${o.summary}${notes.length ? `\n\nNotes to keep:\n${notes.map((n) => `- ${n.target}: ${n.text}`).join("\n")}` : ""}\n\nBuild this option.`;
   // A planned proposal builds in the project it was routed to while that project exists, whatever the request names; any other is routed or picked as before.
   const planned = p.project && d.store.project(p.project) ? [p.project] : undefined;
-  const reply = await askBar(d, request, planned ?? projects, { forceChange: true });
+  const reply = await askBar(d, request, planned ?? projects, { kind: "change" });
   if (reply.kind === "started" || reply.kind === "proposed") d.store.setProposal(id, "approved", { picked: option, mission_id: reply.mission });
   return reply;
 }

@@ -533,3 +533,20 @@ test("a boundary check whose listener fails to start refuses that Answer and lea
   assert.equal((await until((s) => s.outputs.length === 2)).outputs.length, 2);
   assert.deepEqual(uncaught, [], "no error escaped the check");
 });
+
+// Intent: the captain's choice on the ask bar's chip - the chip decides: every job from the line gets the chosen kind, a Propose chip opens a proposal, and an unknown kind is refused.
+test("the ask bar's chosen kind is given to every job, whatever the Planner labels it", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "muster-home-"));
+  const store = new Store(join(home, "muster.db"));
+  store.addProject({ name: "web", repo: fixtureRepo([]).dir, aliases: [], spaces: 2 });
+  const s = await startServe({ store, repo: store.projects()[0].repo, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent }, github: fakeGithub() });
+  t.after(async () => { await s.close(); store.close(); });
+  const ask = (body: object) => fetch(`http://127.0.0.1:${s.port}/api/ask`, { method: "POST", headers: { cookie: `muster=${s.token}`, "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+  // The stand-in Planner would label "show me the limits" Answer and "add a limiter" Change.
+  const r = await ask({ text: "@web show me the limits; add a limiter", kind: "change" });
+  assert.equal(r.kind, "started");
+  assert.equal(r.answers, 0);
+  assert.deepEqual(store.tasks(store.latestRunId()!).map((x) => x.kind), ["change", "change"]);
+  assert.equal((await ask({ text: "@web add a limiter", kind: "propose" })).kind, "proposal");
+  assert.match((await ask({ text: "@web add a limiter", kind: "tweet" })).error, /Answer, Change or Propose/);
+});

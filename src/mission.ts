@@ -108,7 +108,7 @@ const addUsage = (u: Routed["usage"], r: AgentResult): NonNullable<Routed["usage
  * Planner labels Answer, Change or Propose, and either started at once or, past BIG_MISSION jobs, proposed.
  * Every job's result reaches the person as an output. Nothing starts while the project is unsure [A135].
  */
-export async function askBar(d: AskDeps, text: string, picked?: string[], opts: { forceChange?: boolean } = {}): Promise<Reply> {
+export async function askBar(d: AskDeps, text: string, picked?: string[], opts: { kind?: JobKind } = {}): Promise<Reply> {
   text = text.trim();
   if (!text) throw new Error("Ask something first.");
   const { store, agent } = d;
@@ -135,11 +135,12 @@ export async function askBar(d: AskDeps, text: string, picked?: string[], opts: 
 
   const plan = await agent({ goal: planPrompt(goal, chosen), brief: goal, role: "plan", ...quiet });
   usage = addUsage(usage, plan);
-  const fallback = () => chosen.map((project) => ({ goal: chosen.length > 1 ? `${goal}\n\n(This request needs ${chosen.join(" and ")}. Do only the part that belongs in ${project}.)` : goal, project, kind: "change" as const }));
+  const fallback = () => chosen.map((project) => ({ goal: chosen.length > 1 ? `${goal}\n\n(This request needs ${chosen.join(" and ")}. Do only the part that belongs in ${project}.)` : goal, project, kind: opts.kind ?? ("change" as const) }));
   let jobs: Job[];
-  if (opts.forceChange) {
-    // The person already picked what to build: every job changes files, whatever the Planner labels it.
-    jobs = (readPlan(plan.summary, chosen, "change") ?? fallback()).map((j) => ({ ...j, kind: "change" as const }));
+  if (opts.kind) {
+    // The person already chose the kind (an approved option, or the ask bar's chip): the Planner only splits, and every job gets that kind.
+    const kind = opts.kind;
+    jobs = (readPlan(plan.summary, chosen, kind) ?? fallback()).map((j) => ({ ...j, kind }));
   } else {
     const read = readPlan(plan.summary, chosen);
     if (!read) throw new Error("The planner's answer could not be read. Try again?");
