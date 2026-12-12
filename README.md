@@ -26,6 +26,17 @@ branch `muster/r<run>-t<task>` holding one commit (a Careful task gets one more 
 
 Needs Node 24 or newer (uses `node:sqlite` and type stripping; no build step) and `ps` (checks that a saved process id is still the same process).
 
+## Install
+
+Download the installer for your computer from the latest [release](../../releases/latest): a `.dmg` for macOS, an `.exe` for Windows, an `.AppImage` for Linux. It carries its own Node, so nothing else is needed to open the window and start the team. Muster runs the agent programs you already use, so have Git and an agent such as Claude Code signed in.
+
+The installers are not signed or notarised yet, so the first open needs one extra step:
+- macOS: open the app with right-click, Open, then Open again (or run `xattr -dr com.apple.quarantine /Applications/Muster.app`).
+- Windows: SmartScreen says "Windows protected your PC"; choose More info, then Run anyway.
+- Linux: `chmod +x Muster-*.AppImage`, then run it.
+
+A maintainer cuts a release by pushing a tag such as `v0.1.0`; the `release` workflow builds the three installers and attaches them. `npm run dist` builds one for the computer you are on.
+
 ## Inbox
 
 Nothing merges by itself: only `approve` and `approve-ready` merge, and only results the person approves. A done or `needs-you` result reaches the inbox only when a gate ran on it (its proof); with no gate it stays out. Flagged results (failed gate, held-out tests under the bar, a review or the agent needing you, an incomplete report) are listed one by one with a first sentence saying why. The rest are the ready pile, which `approve-ready` merges in one press and which never holds a flagged result. A detail reads like a pull request (Why, What changed, After, then one proof line such as `Tests ran: 212 passed.`), with no diff; the branch holds the diff. **Send back** (`muster send-back`, or `s` in the window) hands the result's branch and the person's note to the same agent kind as a new job in a fresh space, offering the agent's earlier session (Claude resumes it when it can find it, otherwise starts fresh with the note in the brief; Codex and Gemini always start fresh). The result leaves the inbox and a redo returns only with its own gate proof. **A merge conflict** on `approve` is fixed by the same agent in a space; the Senior of `muster.json` `roles` (else the same agent) reads the fix; the fix and its review run outside the service's merge queue, so other results can be approved meanwhile; the merge lands, under the approval already given, only if that review agrees; if `main` moved meanwhile (a result approved in the meantime moves it), the reviewed fix is merged onto the new `main` when that is clean, otherwise nothing merges and the result returns flagged. Otherwise nothing merges and the result returns to the inbox flagged, with the reason as its first sentence. While the fix runs it shows in Team only, as "Merging"; the words never mention a conflict. The rules are in `src/merge.ts` and checked over every event order in `test/merge.test.ts`.

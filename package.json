@@ -15,7 +15,9 @@
     "test": "node --test test/*.test.ts",
     "desktop": "electron .",
     "e2e": "node --test e2e/*.test.ts",
-    "smoke": "node electron/smoke.mjs"
+    "smoke": "node electron/smoke.mjs",
+    "dist": "electron-builder --publish never",
+    "dist:dir": "electron-builder --dir --publish never"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.341"
@@ -24,8 +26,39 @@
     "@types/node": "^26.6.12",
     "axe-core": "^4.14.1",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "playwright-core": "^1.66.0",
     "typescript": "^7.0.2"
   },
-  "main": "electron/main.mjs"
+  "main": "electron/main.mjs",
+  "author": "Muster",
+  "build": {
+    "appId": "app.muster.desktop",
+    "productName": "Muster",
+    "asar": false,
+    "files": [
+      "bin/**",
+      "src/**",
+      "electron/**",
+      "!electron/smoke*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "artifactName": "Muster-${version}-${os}-${arch}.${ext}",
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Development",
+      "executableName": "muster"
+    }
+  }
 }
