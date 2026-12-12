@@ -601,15 +601,16 @@ test("Ask a follow-up and Save as a doc carry the text the window displays", asy
   const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
   const label = "Ask leads to Plan";
   const fig = `<style>rect{fill:red}</style><svg role='img' aria-label='${label}'><rect width='9' height='9'/></svg>`;
-  const run = store.createRoutedRun("fake", 1, "", ["past", "said", "blank"].map((goal) => ({ goal: `show ${goal}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [past, said, blank] = store.tasks(run);
+  const run = store.createRoutedRun("fake", 1, "", ["past", "said", "blank", "near"].map((goal) => ({ goal: `show ${goal}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [past, said, blank, near] = store.tasks(run);
   store.update(past.id, { status: "done", finished_at: 30, result: `${"Long answer. ".repeat(20_000)}${label}`, output: fig });
   store.update(said.id, { status: "done", finished_at: 20, result: `${label}. ${"Long answer. ".repeat(20_000)}`, output: fig });
   store.update(blank.id, { status: "done", finished_at: 10, result: "The written answer, on Muster's own page.", output: "<svg><rect class='x'/></svg>" });
+  store.update(near.id, { status: "done", finished_at: 5, result: `${"word ".repeat(9_990)}NEARTAIL`, output: "<svg><rect class='x'/></svg>" });
   const page = await open(s.url, { hash: "#outputs" });
   const flat = (x: string) => x.replace(/\s+/g, " ").trim();
   let runs = store.runIds().length;
-  for (const [name, isBlank] of [["show past", false], ["show said", false], ["show blank", true]] as const) {
+  for (const [name, isBlank] of [["show past", false], ["show said", false], ["show blank", true], ["show near", true]] as const) {
     await page.getByRole("option", { name: new RegExp(name) }).click();
     await page.locator("#o-frame iframe").waitFor();
     const shown = flat(isBlank ? await page.frameLocator("#o-frame iframe").locator("body").innerText() : await page.locator("#o-frame .textalt").innerText());
@@ -629,6 +630,7 @@ test("Ask a follow-up and Save as a doc carry the text the window displays", asy
       assert.ok(body, `${name}, ${action}: the reference is present`);
       assert.equal(flat(described.reduce((text, d) => text.replace(d, " "), body![1])), shown, `${name}, ${action}: carries the text the window shows, plus the figure's description`);
       assert.ok(described.every((d) => body![1].includes(d)), `${name}, ${action}: and carries the figure's description`);
+      if (name === "show near") assert.ok(body![1].includes("NEARTAIL") && shown.endsWith("NEARTAIL"), "a near-limit fallback keeps its visible tail in both the window and the action");
     }
   }
   store.close();

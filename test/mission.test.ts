@@ -352,13 +352,17 @@ test("the output route keeps a figure sized before a nested rule and replaces a 
 // Intent: finding output-nested-parent-selector - geometry nested with & sizes the enclosing shape, so that page is kept; geometry only on a child stays blank.
 test("the output route keeps a figure sized through a nested & and replaces a child-only one", async (t) => {
   const { store, call, until } = await serving(t);
-  const run = store.createRoutedRun("fake", 2, "", ["a", "b", "c", "d"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [kept, blank, descendant, fn] = store.tasks(run);
+  const run = store.createRoutedRun("fake", 2, "", ["a", "b", "c", "d", "e", "f"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [kept, blank, descendant, fn, media, mediaChild] = store.tasks(run);
   store.update(kept.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{fill:red}& {width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
   store.update(blank.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
   store.update(descendant.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{& .q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
   store.update(fn.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{&:not(.legend .swatch){width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
-  await until((s) => s.outputs.length === 4);
+  store.update(media.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{@media (min-width:1px){width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
+  store.update(mediaChild.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{@media (min-width:1px){.q{width:9px;height:9px}}}</style><svg><rect class='p'/></svg>" });
+  await until((s) => s.outputs.length === 6);
+  assert.match((await call(`/api/output?id=${media.id}`)).html, /class='p'/, "geometry inside a nested conditional rule sizes the enclosing shape");
+  assert.doesNotMatch((await call(`/api/output?id=${mediaChild.id}`)).html, /class='p'/, "a descendant inside a conditional rule sizes nothing");
   assert.match((await call(`/api/output?id=${kept.id}`)).html, /class='p'/);
   assert.doesNotMatch((await call(`/api/output?id=${blank.id}`)).html, /class='p'/);
   assert.doesNotMatch((await call(`/api/output?id=${descendant.id}`)).html, /class='p'/, "a descendant-only & rule sizes nothing");

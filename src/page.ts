@@ -47,17 +47,37 @@ const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\
 const GEOMETRY = /(?:^|[;\s])(?:width|height|r|rx|ry|d|points|x1|x2|y1|y2)\s*:/i;
 type Rules = { any: boolean; names: Set<string> };
 
-/** Whether a nested selector can match the enclosing element itself: in some comma-separated part (read outside any parentheses, so `&:not(.a .b)` is one compound) the last compound is `&`-based. */
-function matchesSelf(sel: string): boolean {
-  let depth = 0, top = "";
+/** Splits at the separators that sit outside parentheses, so `:not(.a .b)` and `:is(.a, .b)` stay whole. */
+function topSplit(s: string, sep: RegExp): string[] {
   const parts: string[] = [];
-  for (const ch of sel) {
+  let depth = 0, cur = "";
+  for (const ch of s) {
     if (ch === "(") depth++;
-    else if (ch === ")") { if (depth) depth--; }
-    else if (!depth) { if (ch === ",") { parts.push(top); top = ""; } else top += ch; }
+    else if (ch === ")" && depth) depth--;
+    if (!depth && ch !== "(" && sep.test(ch)) { parts.push(cur); cur = ""; } else cur += ch;
   }
-  parts.push(top);
-  return parts.some((p) => /&[^\s>+~]*$/.test(p.trim()));
+  parts.push(cur);
+  return parts;
+}
+
+/** The text outside every pair of parentheses. */
+const outside = (s: string) => { let d = 0, o = ""; for (const ch of s) { if (ch === "(") d++; else if (ch === ")" && d) d--; else if (!d) o += ch; } return o; };
+
+/**
+ * Whether a nested selector can match the enclosing element itself: in some comma-separated part, the last compound has `&` outside parentheses or inside the arguments of `:is()` or `:where()` (read to a small depth).
+ * `& .q` and `& > .q` only match descendants; `.legend:not(.a .b) .swatch` ends in a different element.
+ */
+function matchesSelf(sel: string, depth = 0): boolean {
+  return topSplit(sel, /,/).some((part) => {
+    const last = topSplit(part.trim(), /[\s>+~]/).filter(Boolean).at(-1) ?? "";
+    if (outside(last).includes("&")) return true;
+    return depth < 3 && [...last.matchAll(/:(?:is|where)\(/gi)].some((m) => {
+      let d = 1, i = m.index! + m[0].length;
+      const from = i;
+      for (; i < last.length && d; i++) d += last[i] === "(" ? 1 : last[i] === ")" ? -1 : 0;
+      return matchesSelf(last.slice(from, i - (d ? 0 : 1)), depth + 1);
+    });
+  });
 }
 
 /**
@@ -84,6 +104,8 @@ function rulesOf(html: string): Rules | null {
       } else if (c === 125) {
         const o = open.pop();
         if (o && (o.geo || GEOMETRY.test(css.slice(chunk, i)))) {
+          // A conditional or other at-rule has no elements of its own: inside a rule, what it sets applies to that rule's element; at the top level its inner rules name themselves.
+          if (o.sel.trim().startsWith("@")) { if (open.length) open[open.length - 1].geo = true; chunk = i + 1; continue; }
           name(o.sel);
           // A nested selector whose last compound is `&` (`&`, `&:hover`, `.q &`) can match the enclosing shape itself, so its geometry may size that shape; `& .q` and `& > .q` only match descendants.
           if (open.length && matchesSelf(o.sel)) open[open.length - 1].geo = true;

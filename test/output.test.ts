@@ -150,6 +150,15 @@ test("a parsed report records whether it has Before or After", () => {
   assert.equal(parseReport("## Intent\n## What changed\n## Verified\n## Risk\n## Not done").sides, false);
 });
 
+// Intent: finding output-fallback-cutoff-mismatch - a near-limit answer on Muster's own page is carried whole, including its last words, beside the title and figure description.
+test("the fallback carries the tail of an answer near the display limit", () => {
+  const tail = "TAILMARKER";
+  const result = `${"word ".repeat(9_990)}${tail}`;
+  const out = pageAndWords(task({ kind: "answer", status: "done", finished_at: 5, result, output: null }))!;
+  assert.ok(out.html.includes(tail), "the page shows the tail");
+  assert.ok(out.carried.includes(tail), "a follow-up carries the tail");
+});
+
 // Intent: finding page-can-omit-answer - a report with neither After nor What changed says so in the fallback instead of leaving After out.
 test("the fallback page says when the report gave no After", () => {
   const page = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result: "Title: feat: x\n## Intent\nwhy" }))!;
@@ -422,6 +431,11 @@ test("reading a deeply nested or huge page stays fast", () => {
     ["<style>.p{&:not(.legend .swatch){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", true, false],
     ["<style>.p{&:is(.a, .b){width:9px}}</style><svg><rect class='p'/></svg>", true, false],
     ["<style>.p{.legend:not(.a .b) .swatch{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{@media (min-width:1px){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.p{@media (min-width:1px){& {width:9px}}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.p{@media (min-width:1px){.q{width:9px}}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{:is(&){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.p{.legend:is(&, .b) .swatch{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
   assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");

@@ -69,12 +69,15 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 
 /** Every paragraph is shown; only a wall of text past this is cut. */
 const WORDS_CAP = 50_000;
+/** Room beyond the body for what Muster's own page adds around it: title, figure description, stats and section headings. */
+const CONTEXT_CAP = 2_000;
 const WORDS: Record<EndState, string> = { done: "Done", failed: "Failed", stopped: "Stopped", "needs-you": "Needs you" };
 const TONE: Record<EndState, string> = { done: "ok", failed: "bad", stopped: "muted", "needs-you": "warn" };
 
 /** The page Muster writes when the agent sent none: a three-step track that ends in the job's state, then a few words. */
 function fallbackPage(t: Task, state: EndState): string {
-  const r = t.result?.trim() || plainText(t.output ?? "");
+  // One cutoff for the body; the title, figure description and stats around it are small, so carried text keeps the whole body.
+  const r = (t.result?.trim() || plainText(t.output ?? "")).slice(0, WORDS_CAP);
   // An Answer that delivered neither words nor a page says so; it is not "Answered".
   const empty = t.kind === "answer" && state === "done" && !r;
   const label = empty ? "No answer" : t.kind === "answer" && state === "done" ? "Answered" : t.kind === "propose" && state === "done" ? "Options ready" : state === "done" && !t.branch ? "Done, no files changed" : WORDS[state];
@@ -86,10 +89,10 @@ function fallbackPage(t: Task, state: EndState): string {
     .filter((x): x is string[] => x !== null)
     .map(([k, v]) => `<div class="stat"><b>${esc(v)}</b><span>${k}</span></div>`)
     .join("");
-  const paras = (text: string) => text.slice(0, WORDS_CAP).split(/\n{2,}/).map((p) => `<p>${esc(p.replace(/^#+\s*/gm, "").trim())}</p>`).join("");
+  const paras = (text: string) => text.split(/\n{2,}/).map((p) => `<p>${esc(p.replace(/^#+\s*/gm, "").trim())}</p>`).join("");
   // A change reads Why, What changed, Before and After of the change itself, then the checks apart, exactly as the Inbox does; an answer is plain words.
   const sections = t.kind === "change" && f ? reportSections(r, t.goal, f.report.sides === undefined).filter(([, x]) => x) : [];
-  const body = state === "failed" ? paras(`${t.error || "The agent stopped."} Ask again from the bar to retry.`)
+  const body = state === "failed" ? paras(`${(t.error || "The agent stopped.").slice(0, WORDS_CAP)} Ask again from the bar to retry.`)
     : state === "stopped" ? paras("You stopped this job before it finished.")
     : empty ? paras("The agent finished without giving an answer. Ask again from the bar to retry.")
     : sections.length ? sections.map(([h, x]) => `<h2>${h}</h2>${paras(x)}`).join("")
@@ -131,5 +134,5 @@ export function pageAndWords(t: Task): { html: string; words: string; open: bool
   }
   // Muster's own page is fully visible, so what a follow-up carries is its own text: the title, figure label and sections the person reads.
   const html = fallbackPage(t, state);
-  return { html, words: "", open: false, carried: plainText(html).slice(0, WORDS_CAP) };
+  return { html, words: "", open: false, carried: plainText(html).slice(0, WORDS_CAP + CONTEXT_CAP) };
 }
