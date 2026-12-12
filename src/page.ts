@@ -35,6 +35,25 @@ function decode(text: string): string {
   return text.replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (m, e: string) => (e[0] === "#" ? codePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10), m) : (ENTITIES[e.toLowerCase()] ?? m)));
 }
 
+// An attribute value as the HTML parser reads it. `unsure` marks a reference this reader cannot resolve
+// exactly (a named entity beyond the five core ones, a semicolon-less name, a remapped numeric code), so the
+// caller keeps the drawing instead of judging a value it cannot know.
+function attrValue(raw: string): { text: string; unsure: boolean } {
+  const core: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  let unsure = false;
+  const text = raw.replace(/&(#x[\da-f]+;?|#\d+;?|[a-z][a-z\d]*;?)/gi, (m, e: string) => {
+    if (e[0] === "#") {
+      const n = e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      if (!(n >= 1 && n <= 0x10ffff) || (n >= 0x80 && n <= 0x9f) || (n >= 0xd800 && n <= 0xdfff)) { unsure = true; return m; }
+      return String.fromCodePoint(n);
+    }
+    const c = e.endsWith(";") ? core[e.slice(0, -1).toLowerCase()] : undefined;
+    if (c === undefined) unsure = true;
+    return c ?? m;
+  });
+  return { text, unsure };
+}
+
 const VOID = new Set(["img", "br", "hr", "input", "meta", "link", "image", "rect", "circle", "ellipse", "line", "path", "polygon", "polyline", "stop", "use"]);
 const BLOCK_END = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "figcaption", "table", "ul", "ol", "text"]);
 const HIDDEN = /(?:^|\s)hidden(?:\s|=|$)|display\s*[:=]\s*["']?none|visibility\s*[:=]\s*["']?hidden|opacity\s*[:=]\s*["']?0(?![.\d])|font-size\s*:\s*0(?![.\d])/i;
@@ -161,7 +180,7 @@ function selects(r: Rules, tag: string, attrs: string): boolean {
   if (r.any || r.names.has(tag)) return true;
   const id = attr(attrs, "id");
   // Names are read from the attribute list itself, so a word inside another attribute's value is not an attribute.
-  if (r.attrs.size) for (const m of attrs.matchAll(/([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) { const want = r.attrs.get(m[1].toLowerCase()), val = decode(m[2] ?? m[3] ?? m[4] ?? ""); if (want === true || (want && (want.has(val) || /&#?\w+;/.test(val)))) return true; }
+  if (r.attrs.size) for (const m of attrs.matchAll(/([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) { const want = r.attrs.get(m[1].toLowerCase()), v = attrValue(m[2] ?? m[3] ?? m[4] ?? ""); if (want === true || (want && (v.unsure || want.has(v.text)))) return true; }
   return (!!id && r.names.has(`#${id}`)) || attr(attrs, "class").split(/\s+/).some((c) => c && r.names.has(`.${c}`));
 }
 
