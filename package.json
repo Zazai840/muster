@@ -1,9 +1,9 @@
 {
   "name": "muster",
   "version": "0.0.0",
-  "private": true,
   "type": "module",
   "description": "Run one coding agent per task, in its own space, and keep track of the fleet.",
+  "license": "MIT",
   "bin": {
     "muster": "bin/muster"
   },
@@ -41,7 +41,8 @@
       "src/**",
       "electron/**",
       "!electron/smoke*",
-      "package.json"
+      "package.json",
+      "LICENSE"
     ],
     "directories": {
       "output": "dist"

@@ -126,3 +126,7 @@ branch) and runs them again. Finished tasks are never rerun.
 ## Development
 
 `npm test`, `npm run typecheck`.
+
+## Licence
+
+Muster is released under the MIT licence. See `LICENSE`.
