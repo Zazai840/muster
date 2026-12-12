@@ -1,5 +1,5 @@
 import { Store, type Run, type Task } from "./db.ts";
-import { AGENTS, AgentError, READ_ONLY_AGENTS, type Agent, type AgentResult } from "./agents.ts";
+import { AGENTS, AgentError, answerRefusal, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { sharedProvider, deleteBranch, fileAtCommit, git, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildAnswerPrompt, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
@@ -146,7 +146,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
 
       if (t.kind === "answer") {
         // Fail closed: an agent that cannot be held to read-only never starts an Answer.
-        if (!READ_ONLY_AGENTS.includes(run.agent)) throw new Error(`${run.agent} cannot be kept read-only yet, so it does not run Answer jobs. Use Claude or Codex for this team.`);
+        const refusal = answerRefusal(run.agent);
+        if (refusal) throw new Error(refusal);
         // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
         space = await provider.create(t.id, base, "-answer");
         const dir = space.path;

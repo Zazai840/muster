@@ -98,6 +98,7 @@ test("approving a planned proposal builds in its own project; others still ask",
   const r = await approveOption({ ...d, start: () => {} }, planned, 0);
   assert.equal(r.kind, "started");
   assert.deepEqual(store.mission((r as { mission: number }).mission)!.jobs.map((j) => j.project), ["api"]);
+  assert.deepEqual(store.mission((await approveOption({ ...d, start: () => {} }, store.addProposal("A page", options, "fake", "api"), 0, ["web"]) as { mission: number }).mission)!.jobs.map((j) => j.project), ["api"], "a project named in the request cannot move a planned proposal");
   const alone = store.addProposal("A settings page", options, "fake");
   assert.equal((await approveOption({ ...d, start: () => {} }, alone, 0)).kind, "pick", "a standalone proposal is routed or picked as before");
   const gone = store.addProposal("A settings page", options, "fake", "removed-project");

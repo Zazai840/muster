@@ -22,7 +22,7 @@ export interface GithubView {
 const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
 import { AGENTS, type Agent } from "./agents.ts";
 import { askBar, followUp, progress, type Counts } from "./mission.ts";
-import { outputFor, pageFor } from "./output.ts";
+import { outputFor, pageAndWords } from "./output.ts";
 import { approveOption, hold, propose, settleStale, startRevision } from "./proposals.ts";
 
 export interface Settings {
@@ -344,9 +344,9 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
       }
       if (req.method === "GET" && url.pathname === "/api/output") {
         const t = o.store.task(Number(url.searchParams.get("id")));
-        const html = t && pageFor(t);
-        if (!html) return send(res, 404, { error: "That output isn't ready." });
-        return send(res, 200, { html });
+        const page = t && pageAndWords(t);
+        if (!page) return send(res, 404, { error: "That output isn't ready." });
+        return send(res, 200, page);
       }
       if (req.method === "GET" && url.pathname === "/api/diff") {
         const id = Number(url.searchParams.get("id"));

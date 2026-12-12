@@ -7,6 +7,8 @@ Page: agent-written HTML with inline SVG, cleaned in the window (scripts, links,
 Note: when a job failed, was stopped or needs you, Muster's own one-line note shows above the frame, so a page can never read as the verdict. A Change that the Inbox still holds as flagged says why; once the person merges, drops or sends it back it reads Done with a note saying which, and its page is drawn again with that state [A188]
 Keys: ArrowUp and ArrowDown on the list move between outputs; the page being read stays in place when the team's state refreshes [A188]
 A page that fails to load shows Try again [A138]
+The answer's words are always readable under the frame ("Read it as text", open when the page carries its own stylesheet), because the cleaned page may draw less than it says [A188]
+A Change page shows the change's Before and After, with the check results apart; a report with no Before says so [A188]
 A job whose agent sent no page, or one too big, gets a page Muster writes: a three-step track ending in the job's state, cost and time, then a few words [A188]
 Words: the Propose kind reads 'Propose'; a Propose job ends with the page 'Options ready' and its options are on Proposals [A188]
 Actions: Got it (main), Ask a follow-up (opens a note above the buttons; a second press sends), Save as a doc (Answer outputs that finished) [A188]

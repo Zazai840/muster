@@ -4,12 +4,12 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
-import { claudeAgent, fakeAgent, type Agent } from "../src/agents.ts";
+import { answerRefusal, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { fixtureRepo } from "./helpers.ts";
 import { OUTPUT_BRIEF, outputFor, pageFor, splitOutput, type EndState } from "../src/output.ts";
-import { drawsSomething } from "../src/page.ts";
+import { drawsSomething, plainText } from "../src/page.ts";
 import { sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt } from "../src/rigor.ts";
@@ -95,11 +95,21 @@ test("a flagged Change shows the Inbox's reason on its output", () => {
   assert.match(pageFor(task({ status: "done", finished_at: 5, facts: BAD_GATE }))!, /Needs you/);
 });
 
-// Intent: finding careful-output-stale - the fallback page keeps the report's Why, What changed, Before and After.
-test("a Change's fallback page keeps the report's four parts", () => {
+// Intent: finding change-output-lacks-before-after - the fallback page shows the change's Before and After, with the check results apart; a report that gave no Before says so.
+test("a Change's fallback page shows Before and After and keeps the checks apart", () => {
   const result = "Title: feat: x\n## Intent\nPeople asked.\n## What changed\nAdds f.\n## Before\nNothing.\n## Verified\nRan the gate.\n## Risk\nlow\n## Not done\nnothing";
   const page = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result }))!;
-  for (const [head, said] of [["Why", "People asked."], ["What changed", "Adds f."], ["Before", "Nothing."], ["After", "Ran the gate."]]) assert.match(page, new RegExp(`<h2>${head}</h2><p>${said.replace(".", "\\.")}</p>`));
+  for (const [head, said] of [["Why", "People asked."], ["Before", "Nothing."], ["After", "Adds f."], ["Checks", "Ran the gate."]]) assert.match(page, new RegExp(`<h2>${head}</h2><p>${said.replace(".", "\\.")}</p>`));
+  const none = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result: result.replace("## Before\nNothing.\n", "") }))!;
+  assert.match(none, /<h2>Before<\/h2><p>The report did not say how it was before\./);
+});
+
+// Intent: finding output-exposes-merge-diagnostics - a returned merge's own words never reach Outputs.
+test("a returned merge shows a host-written note, never its raw reason", () => {
+  const facts = JSON.stringify({ ...JSON.parse(FACTS), returned: "<<<<<<< HEAD in src/secret/file.ts could not be merged" });
+  const o = outputFor(task({ status: "done", finished_at: 5, facts }))!;
+  assert.equal(o.note, "Flagged: this change did not merge and needs your attention.");
+  assert.doesNotMatch(JSON.stringify([o, pageFor(task({ status: "done", finished_at: 5, facts }))]), /<<<<<<<|secret/);
 });
 
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
@@ -283,7 +293,7 @@ test("the window's installed frame guard cancels a child frame's navigation even
 
 // Intent: finding page-can-omit-answer - a page counts as drawn only when something reaches the screen: an empty canvas, a zero-size or non-svg shape, hidden words and a lone svg title do not.
 test("a page that draws nothing visible is not a page", () => {
-  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>"];
+  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>"];
   const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>"];
   for (const h of nothing) assert.equal(drawsSomething(h), false, h);
   for (const h of something) assert.equal(drawsSomething(h), true, h);
@@ -351,4 +361,43 @@ test("the Claude Answer role is started read-only in every way the SDK offers", 
   await claudeAgent(query as never)({ goal: "g", role: "answer", cwd: "/tmp", signal: new AbortController().signal, isolated: true, onPid: () => {} });
   const o = seen[0];
   assert.deepEqual([o.tools, o.allowedTools, o.permissionMode, o.settingSources, o.mcpServers, o.strictMcpConfig, o.plugins], [["Read", "Grep", "Glob"], ["Read", "Grep", "Glob"], "dontAsk", [], {}, true, []]);
+});
+
+// Intent: finding follow-up-drops-page - the readable text of a page leaves out hidden and removed content and keeps figure meaning.
+test("the readable text of a page drops hidden words and keeps figure meaning", () => {
+  const t = plainText("<p hidden>secret</p><div style='display:none'>also secret</div><script>x</script><svg aria-label='Plan feeds Work'><title>Ask then Plan</title><text>Output</text></svg><p>Seen</p>");
+  assert.doesNotMatch(t, /secret|x\b/);
+  for (const k of ["Plan feeds Work", "Ask then Plan", "Output", "Seen"]) assert.ok(t.includes(k), k);
+});
+
+// Intent: finding answer-space-not-read-only - Claude refuses an Answer where a managed policy adds hooks or servers, or cannot be read; Gemini always refuses; Codex and a clean Claude run.
+test("an Answer is refused where its read-only boundary cannot be enforced", () => {
+  const dir = mkdtempSync(join(tmpdir(), "muster-policy-"));
+  const write = (name: string, body: string) => (writeFileSync(join(dir, name), body), join(dir, name));
+  assert.equal(answerRefusal("claude", [join(dir, "none.json")]), null);
+  assert.equal(answerRefusal("claude", [write("ok.json", '{"model":"x"}')]), null);
+  assert.match(answerRefusal("claude", [write("hooks.json", '{"hooks":{}}')])!, /managed Claude policy/);
+  assert.match(answerRefusal("claude", [write("mcp.json", '{"mcpServers":{}}')])!, /managed Claude policy/);
+  assert.match(answerRefusal("claude", [write("bad.json", "{")])!, /could not be read/);
+  assert.match(answerRefusal("gemini")!, /cannot be kept read-only/);
+  assert.equal(answerRefusal("codex"), null);
+});
+
+// Intent: finding answer-space-not-read-only - a Codex Answer runs with a scratch home that holds the sign-in and no config; other roles keep the person's own home.
+test("a Codex Answer gets a scratch home with only the sign-in", async () => {
+  const home = mkdtempSync(join(tmpdir(), "muster-codexhome-"));
+  writeFileSync(join(home, "auth.json"), "{}");
+  writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\ncommand='x'\n");
+  const bin = join(mkdtempSync(join(tmpdir(), "muster-bin-")), "codex");
+  writeFileSync(bin, `#!/bin/sh\nfiles=$(ls "$CODEX_HOME" | tr '\\n' ' ')\nprintf '{"item":{"type":"agent_message","text":"home: %s"}}\\n' "$files"\n`, { mode: 0o755 });
+  const save = [process.env.MUSTER_CODEX_BIN, process.env.CODEX_HOME];
+  process.env.MUSTER_CODEX_BIN = bin;
+  process.env.CODEX_HOME = home;
+  try {
+    const ctx = { goal: "g", cwd: tmpdir(), signal: new AbortController().signal, isolated: true, onPid: () => {} };
+    assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: auth.json ");
+    assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
+  } finally {
+    for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
 });

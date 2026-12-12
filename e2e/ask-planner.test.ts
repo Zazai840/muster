@@ -64,11 +64,19 @@ test("the ask bar is on every screen and the shortcut focuses it", async (t) => 
 test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   const s = await served(t);
   const page = await open(s.url);
-  await ask(page, "show me how web works");
+  // The captain's own words; two projects exist, so the bar asks which one first.
+  await ask(page, "show me how muster works");
+  await page.getByRole("button", { name: "web" }).click();
+  await page.locator("[data-pick-go]").click();
   await page.locator("#ask-out a").waitFor();
   assert.equal(await page.evaluate(() => location.hash), "", "an answer keeps the person where they are");
   await page.locator("iframe.askframe").waitFor();
-  assert.equal(await page.frameLocator("iframe.askframe").locator("h1").innerText(), "How Muster works", "the answer is drawn under the bar, not only linked");
+  const inline = page.frameLocator("iframe.askframe");
+  assert.equal(await inline.locator("h1").innerText(), "How Muster works", "the answer is drawn under the bar, not only linked");
+  // The page explains the flow: one labelled figure whose steps are in order, and the words are readable beside it.
+  assert.match((await inline.locator("svg").first().getAttribute("aria-label"))!, /Ask.*plan.*works.*output/i);
+  await page.locator("#ask-out details.words summary").click();
+  assert.match(await page.locator("#ask-out .textalt").innerText(), /Every job ends in one output/);
   await shot(page, "ask-output-ready-1280-dark");
   await page.locator("#ask-out a").click();
   const frame = page.locator("iframe.outframe");
@@ -268,7 +276,7 @@ test("a mixed mission draws its answers under the bar and still opens the Planne
   await ask(page, "@web show me one; show me two; add a limiter");
   await page.waitForFunction(() => location.hash === "#planner");
   await page.waitForFunction(() => document.querySelectorAll("iframe.askframe").length === 2, undefined, { timeout: 15000 });
-  assert.equal(await page.locator("#ask-out a").count(), 3, "a link for each output of the mission");
+  await page.waitForFunction(() => document.querySelectorAll("#ask-out a").length === 3, undefined, { timeout: 15000 });
   for (const f of await page.locator("iframe.askframe").all()) assert.equal(await f.contentFrame()!.locator("h1").innerText(), "How Muster works");
 });
 
@@ -316,19 +324,48 @@ test("a sibling answer landing does not reload the answer being read", async (t)
   await page.locator("iframe.askframe").waitFor();
   assert.equal(await page.locator("iframe.askframe").count(), 1, "the second answer is still loading");
   await page.evaluate(() => ((window as any).kept = document.querySelector("iframe.askframe")));
+  await page.locator("#ask-links a").first().focus();
+  const focused = await page.evaluate(() => (document.activeElement as HTMLAnchorElement).getAttribute("href"));
   release();
   await page.waitForFunction(() => document.querySelectorAll("iframe.askframe").length === 2, undefined, { timeout: 15000 });
   assert.equal(await page.evaluate(() => (window as any).kept === document.querySelector("iframe.askframe")), true, "the first answer was replaced");
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLAnchorElement).getAttribute("href")), focused, "the focused link lost focus when a sibling landed");
 });
 
-// Intent: finding ask-watch-after-drop - dropping the split in the Planner ends the bar's wait for its answers.
-test("dropping a proposed split clears the bar's wait", async (t) => {
+// Intent: finding ask-watch-after-drop - the bar's wait ends when the service confirms the split is gone, not on the click: a refused Drop leaves it waiting, a confirmed one (or one from another window) ends it.
+test("the bar's wait follows the confirmed state of a dropped split", async (t) => {
   const s = await served(t, 12);
   const page = await open(s.url);
   await ask(page, `@web show me one; ${Array.from({ length: 11 }, (_, i) => `job number ${i + 1}`).join("; ")}`);
   await page.getByRole("button", { name: "Approve split" }).waitFor();
   await page.waitForFunction(() => /waits for your approval/.test(document.querySelector("#ask-out")?.textContent ?? ""));
+  await page.route("**/api/mission/drop", (r) => r.abort());
   await page.getByRole("button", { name: "Drop" }).first().click();
+  await new Promise((r) => setTimeout(r, 400));
+  assert.match(await page.locator("#ask-out").innerText(), /waits for your approval/, "a lost Drop request cleared the wait");
+  await page.unroute("**/api/mission/drop");
+  // Dropped from another window: the service no longer lists the mission.
+  const other = await open(s.url);
+  await other.getByRole("button", { name: "Drop" }).first().click().catch(() => {});
+  await other.goto(s.url + "#planner");
+  await other.getByRole("button", { name: "Drop" }).first().click();
   await page.waitForFunction(() => (document.querySelector("#ask-out")?.textContent ?? "") === "");
-  assert.equal(await page.locator("#ask-out [role=status]").count(), 0);
+});
+
+// Intent: finding output-flag-disagrees-with-inbox - an output page fetched while a result needs the person is fetched again once it is decided, never served from the old state.
+test("a decided result's page is drawn again with its new state", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: "add a limiter", kind: "change", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  const id = store.tasks(run)[0].id;
+  const facts = { gate: { state: "failed", tail: "# fail 2" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "x" }, report: { state: "ok", title: "feat: limiter" } };
+  store.update(id, { status: "done", finished_at: 5, branch: "muster/x", facts: JSON.stringify(facts), result: "Title: feat: limiter" });
+  const page = await open(s.url, { hash: "#outputs" });
+  const track = () => page.frameLocator("iframe.outframe").locator("svg.track").getAttribute("aria-label");
+  assert.match((await track())!, /Needs you/);
+  store.update(id, { verdict: "dropped", decided_at: Date.now() });
+  await page.waitForFunction(() => /dropped/.test(document.querySelector("#o-head")?.textContent ?? ""));
+  await page.waitForFunction(() => /then Done/.test(document.querySelector("iframe.outframe")?.getAttribute("srcdoc") ?? ""));
+  assert.match((await track())!, /then Done/);
+  store.close();
 });

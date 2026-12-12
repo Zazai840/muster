@@ -4,7 +4,7 @@ The person reads a visual page of your work before any words. Put one block in y
 <muster-output>
 one self-contained HTML fragment
 </muster-output>
-Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. Colours: page #1C1C1E, panels #2C2C2E, text #FFFFFF, muted text #AEAEB2, good #30D158, caution #FFD60A, bad #FF6961. Never mention merge conflicts.`;
+Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. For a change, draw its Before and its After as the first two figures (how it looked or worked, then how it does now), and give the check results apart from them. Colours: page #1C1C1E, panels #2C2C2E, text #FFFFFF, muted text #AEAEB2, good #30D158, caution #FFD60A, bad #FF6961. Never mention merge conflicts.`;
 
 const BLOCK = /<muster-output>([\s\S]*?)<\/muster-output>/i;
 /** A page past this size is not drawn; its words are kept instead. */
@@ -15,31 +15,18 @@ const codePoint = (n: number, m: string) => (Number.isInteger(n) && n > 0 && n <
 
 /** What the window removes from a page before drawing it (app.js `GONE`); words inside these never reach the person, so they never count as the page. */
 const GONE = "script|style|template|iframe|frame|frameset|object|embed|noscript|form|audio|video|portal|head|map";
-/** Drawn nowhere, but a figure's title and description say what it means, so they are carried with the words. */
+/** Never drawn, but a figure's title and description say what it means, so the readable text keeps them. */
 const UNDRAWN = "title|desc";
-const dropped = (names: string) => new RegExp(`<(${names})\\b[\\s\\S]*?</\\1\\s*>`, "gi");
+/** Shapes in these are definitions, not drawings. */
+const DEFS = "defs|symbol|clippath|mask|pattern|marker|lineargradient|radialgradient|filter";
 const ATTR = /\b(?:aria-label|alt|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
 function decode(text: string): string {
   return text.replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (m, e: string) => (e[0] === "#" ? codePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10), m) : (ENTITIES[e.toLowerCase()] ?? m)));
 }
 
-/** The words of an HTML fragment as a reader gets them for a follow-up or a document: what the window removes is dropped; figure titles, descriptions and labels (aria-label, alt, title) are kept, in either quote. */
-export function plainText(html: string): string {
-  return decode(
-    html
-      .replace(dropped(GONE), " ")
-      .replace(/<[^>]*>/g, (tag) => (/^<\/?(?:svg:)?(?:title|desc)\b/i.test(tag) ? "\n" : `${tag} ${[...tag.matchAll(ATTR)].map((m) => m[1] ?? m[2]).join(" ")} `))
-      .replace(/<\/(p|div|h[1-6]|li|tr|figcaption|table|ul|ol|text)>|<br\s*\/?>/gi, "\n\n")
-      .replace(/<[^>]*>/g, " "),
-  )
-    .replace(/[ \t\r\f\v]+/g, " ")
-    .replace(/ ?\n ?/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 const VOID = new Set(["img", "br", "hr", "input", "meta", "link", "image", "rect", "circle", "ellipse", "line", "path", "polygon", "polyline", "stop", "use"]);
+const BLOCK_END = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "figcaption", "table", "ul", "ol", "text"]);
 const HIDDEN = /(?:^|\s)hidden(?:\s|=|$)|display\s*[:=]\s*["']?none|visibility\s*[:=]\s*["']?hidden|opacity\s*[:=]\s*["']?0(?![.\d])|font-size\s*:\s*0(?![.\d])/i;
 const num = (attrs: string, name: string) => {
   const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']?\\s*(-?[\\d.]+)`, "i").exec(attrs);
@@ -58,14 +45,14 @@ function sized(tag: string, attrs: string): boolean {
 }
 
 /**
- * What a page actually draws: words that are not hidden, shapes with size inside an svg, and data images.
- * Anything the window removes, an element that is hidden, an empty canvas, a zero-size shape or one outside an svg draws nothing.
+ * One pass over a fragment, skipping what the window removes and what is hidden. With `labels`, figure titles, descriptions and labels
+ * (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader. Without, only what is drawn is counted.
  */
-export function drawsSomething(html: string): boolean {
+function walk(html: string, labels: boolean): { text: string; shapes: number } {
   const out = { text: "", shapes: 0 };
-  const stack: { tag: string; off: boolean }[] = [];
+  const stack: { tag: string; off: boolean; defs: boolean }[] = [];
   const off = () => stack.some((e) => e.off);
-  const gone = new RegExp(`^(?:${GONE}|${UNDRAWN}|canvas)$`);
+  const gone = new RegExp(`^(?:${GONE}|canvas${labels ? "" : `|${UNDRAWN}`})$`);
   let at = 0;
   for (const m of html.matchAll(/<!--[\s\S]*?-->|<(\/?)([a-z][\w:-]*)([^>]*)>/gi)) {
     if (!off()) out.text += html.slice(at, m.index);
@@ -76,18 +63,40 @@ export function drawsSomething(html: string): boolean {
     if (m[1]) {
       const i = stack.findLastIndex((e) => e.tag === tag);
       if (i >= 0) stack.length = i;
+      if (labels && !off() && (BLOCK_END.has(tag) || tag === "title" || tag === "desc")) out.text += "\n\n";
       continue;
     }
-    const hidden = gone.test(tag) || HIDDEN.test(attrs);
+    const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0));
     if (!off() && !hidden) {
+      if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => x[1] ?? x[2]).join(" ")} `;
+      const inDefs = stack.some((e) => e.defs) || new RegExp(`^(?:${DEFS})$`).test(tag);
       const inSvg = stack.some((e) => e.tag === "svg") || tag === "svg";
-      if (inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
-      if (/^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;
+      if (!inDefs && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
+      if (!inDefs && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;
+      if (labels && tag === "br") out.text += "\n\n";
     }
-    if (!VOID.has(tag) && !/\/\s*$/.test(attrs)) stack.push({ tag, off: hidden });
+    if (!VOID.has(tag) && !/\/\s*$/.test(attrs)) stack.push({ tag, off: hidden, defs: new RegExp(`^(?:${DEFS})$`).test(tag) });
   }
   if (!off()) out.text += html.slice(at);
-  return out.shapes > 0 || decode(out.text.replace(/<[^>]*>/g, " ")).replace(/[\s\u200b-\u200f\u2060\ufeff]/g, "") !== "";
+  return out;
+}
+
+/** The words of an HTML fragment as a reader gets them for a follow-up or a document: hidden and removed content is left out, figure meaning is kept. */
+export function plainText(html: string): string {
+  return decode(walk(html, true).text.replace(/<[^>]*>/g, " "))
+    .replace(/[ \t\r\f\v]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * A coarse test, not a renderer: a page counts as drawing something when it has words or a shape with size outside hidden, removed and definition content.
+ * Anything it cannot know (a stylesheet may still hide words) is why the window always keeps the answer's words readable beside the frame.
+ */
+export function drawsSomething(html: string): boolean {
+  const r = walk(html, false);
+  return r.shapes > 0 || decode(r.text.replace(/<[^>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
 }
 
 /** Splits an agent's message into its words and its page. A block that is too big or draws nothing is not a page: its words stay in the text. */

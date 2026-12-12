@@ -53,7 +53,8 @@ const noteFor = (t: Task, state: EndState): string | null => {
   if (t.verdict === "dropped") return "You dropped this result. It was not merged.";
   if (t.verdict === "sent-back") return "You sent this back.";
   if (activeMerge(t)) return "Being merged.";
-  if (state === "needs-you") return (factsOf(t) && flagFor(t, factsOf(t)!)) || "Flagged: the agent needs you.";
+  // A returned merge's own words can carry file names and merge detail; Outputs says only that it did not merge.
+  if (state === "needs-you") return factsOf(t)?.returned ? "Flagged: this change did not merge and needs your attention." : (factsOf(t) && flagFor(t, factsOf(t)!)) || "Flagged: the agent needs you.";
   return null;
 };
 
@@ -86,8 +87,8 @@ function fallbackPage(t: Task, state: EndState): string {
     .map(([k, v]) => `<div class="stat"><b>${esc(v)}</b><span>${k}</span></div>`)
     .join("");
   const paras = (text: string) => text.slice(0, WORDS_CAP).split(/\n{2,}/).map((p) => `<p>${esc(p.replace(/^#+\s*/gm, "").trim())}</p>`).join("");
-  // A change's report reads Why / What changed / Before / After, as the Inbox shows it; an answer is plain words.
-  const sections = t.kind === "change" && f ? ([["Why", section(r, "Intent") || t.goal], ["What changed", section(r, "What changed")], ["Before", section(r, "Before")], ["After", section(r, "Verified")]] as const).filter(([, x]) => x) : [];
+  // A change reads Why, then Before and After of the change itself, then the checks apart; an answer is plain words.
+  const sections = t.kind === "change" && f ? ([["Why", section(r, "Intent") || t.goal], ["Before", section(r, "Before") || "The report did not say how it was before."], ["After", section(r, "After") || section(r, "What changed")], ["Checks", section(r, "Verified")]] as const).filter(([, x]) => x) : [];
   const body = state === "failed" ? paras(`${t.error || "The agent stopped."} Ask again from the bar to retry.`)
     : state === "stopped" ? paras("You stopped this job before it finished.")
     : empty ? paras("The agent finished without giving an answer. Ask again from the bar to retry.")
@@ -98,7 +99,16 @@ function fallbackPage(t: Task, state: EndState): string {
 
 /** The HTML fragment to draw for a job's output: the agent's own page, or the one Muster writes. */
 export function pageFor(t: Task): string | null {
+  return pageAndWords(t)?.html ?? null;
+}
+
+/** The page, and for an agent's own page the answer's words too: the window keeps them readable beside the frame, since no server-side test can say what a browser will show. */
+export function pageAndWords(t: Task): { html: string; words: string } | null {
   const state = endState(t);
   if (!state) return null;
-  return t.output && drawsSomething(t.output) ? t.output : fallbackPage(t, state);
+  if (t.output && drawsSomething(t.output)) {
+    const said = t.result?.trim() ?? "", drawn = plainText(t.output);
+    return { html: t.output, words: [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n").slice(0, WORDS_CAP) };
+  }
+  return { html: fallbackPage(t, state), words: "" };
 }

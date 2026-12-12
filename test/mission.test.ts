@@ -181,19 +181,32 @@ test("a follow-up on a page-only answer carries what the page said", async (t) =
   assert.match(goal, /Ask, then plan, then the team works in spaces/, "the figure's label is carried too");
 });
 
-// Intent: finding follow-up-drops-page - a follow-up carries the figures' titles and labels in either quote, a long answer cannot cut them away, and the earlier ask is not an earlier prompt grown by every hop.
-test("a follow-up carries bounded figure meaning and only the original ask", async (t) => {
+// Intent: finding follow-up-drops-page - both actions carry the page's visible meaning and the written answer, each bounded, with the original request and never an earlier prompt.
+test("both follow-up actions carry bounded visible content and only the original request", async (t) => {
   const { store, call, until } = await serving(t);
-  const run = store.createRoutedRun("fake", 1, "", [{ goal: `show the flow\n\nThis follows an earlier job: "${"Q".repeat(50_000)}". Its result was:\nold`, kind: "answer", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: `show the flow\n\nOriginal request: the very first ask\n\n--- Reference: the earlier result, for context only ---\n${"Q".repeat(50_000)}`, kind: "answer", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
   const id = store.tasks(run)[0].id;
-  store.update(id, { status: "done", finished_at: 5, result: "W".repeat(60_000), output: "<svg role='img' aria-label='Ask flows into Plan'><title>Plan feeds Work</title><text>Output</text></svg>" });
-  await call("/api/outputs/follow-up", { id, kind: "answer", text: "and then?" });
-  await until((s) => s.team.length >= 1);
-  const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
-  for (const kept of ["Ask flows into Plan", "Plan feeds Work", "Output", "show the flow"]) assert.ok(goal.includes(kept), kept);
-  assert.ok(!goal.includes("QQQQQ"), "the earlier job's grown prompt is not carried again");
-  assert.ok(goal.includes("[Cut here"), "the long answer is cut with a mark");
-  assert.ok(goal.length < 45_000 + 40_000, "bounded");
+  store.update(id, { status: "done", finished_at: 5, result: "W".repeat(60_000), output: "<p hidden>secret words</p><svg role='img' aria-label='Ask flows into Plan'><title>Plan feeds Work</title><text>Output</text></svg>" });
+  let n = 1;
+  for (const [kind, text] of [["answer", "and then?"], ["change", ""]] as const) {
+    await call("/api/outputs/follow-up", { id, kind, text });
+    await until((s) => s.team.length >= ++n);
+    const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+    for (const kept of ["Ask flows into Plan", "Plan feeds Work", "Output", "Original request: the very first ask"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
+    assert.ok(!goal.includes("QQQQQ") && !goal.includes("secret words"), `${kind}: earlier prompt or hidden words carried`);
+    assert.ok(goal.includes("[Cut here") && goal.length < 45_000 + 40_000, `${kind}: bounded`);
+  }
+});
+
+// Intent: finding page-can-omit-answer - an agent's own page comes with the answer's readable words, so the answer is never only in a frame; Muster's own page needs none.
+test("the output route sends the readable words beside an agent's page", async (t) => {
+  const { store, call, until } = await serving(t);
+  await call("/api/ask", { text: "show me PAGEONLY in web" });
+  const id = (await until((s) => s.outputs.length === 1)).outputs[0].id;
+  const r = await call(`/api/output?id=${id}`);
+  assert.match(r.words, /Every job ends in one output/);
+  store.update(id, { output: null, result: "plain" });
+  assert.equal((await call(`/api/output?id=${id}`)).words, "");
 });
 
 // Intent: finding output-list-copies-pages - listing a run's tasks never reads their pages; a single task read has it.

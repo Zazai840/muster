@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { killGroup } from "./proc.ts";
 
@@ -129,7 +132,29 @@ type ClaudeQuery = (a: { prompt: string; options: Record<string, unknown> }) => 
  * An Answer reads and nothing else. `tools` limits the built-ins only, so the rest is closed as well: no settings file (its hooks, permission rules and servers),
  * no MCP server or plugin, and anything not named is denied rather than asked.
  */
-const ANSWER_ONLY = { tools: ["Read", "Grep", "Glob"], allowedTools: ["Read", "Grep", "Glob"], permissionMode: "dontAsk", settingSources: [], mcpServers: {}, strictMcpConfig: true, plugins: [] };
+const ANSWER_ONLY = { tools: ["Read", "Grep", "Glob"], allowedTools: ["Read", "Grep", "Glob"], disallowedTools: ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"], permissionMode: "dontAsk", settingSources: [], settings: { disableAllHooks: true }, mcpServers: {}, strictMcpConfig: true, plugins: [] };
+
+/** Where an administrator's managed Claude policy lives; it loads whatever the options say, and may bring hooks or servers of its own. */
+const MANAGED_POLICY = ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json", "C:\\Program Files\\ClaudeCode\\managed-settings.json"];
+
+/**
+ * Why an agent cannot run an Answer job here, or null. Claude cannot be told to ignore a managed policy, so a policy that adds hooks or servers refuses the run
+ * (an unreadable one too); Gemini has no read-only mode. Codex is held by its sandbox and a scratch home with no configured servers.
+ */
+export function answerRefusal(agent: string, policyFiles: readonly string[] = MANAGED_POLICY): string | null {
+  if (!READ_ONLY_AGENTS.includes(agent)) return `${agent} cannot be kept read-only yet, so it does not run Answer jobs. Use Claude or Codex for this team.`;
+  if (agent !== "claude") return null;
+  for (const f of policyFiles) {
+    if (!existsSync(f)) continue;
+    try {
+      const j = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
+      if (["hooks", "mcpServers", "enabledMcpjsonServers", "enabledPlugins", "apiKeyHelper"].some((k) => k in j)) return "A managed Claude policy on this computer adds hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
+    } catch {
+      return "A managed Claude policy on this computer could not be read, so Claude does not run Answer jobs here.";
+    }
+  }
+  return null;
+}
 
 /** Claude through the Agent SDK. `queryFn` is injectable so tests need no network or key. */
 export function claudeAgent(queryFn?: ClaudeQuery): Agent {
@@ -181,10 +206,10 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
 }
 
 /** Runs a CLI agent in its own process group so kill and crash recovery can stop its children too. */
-export function runProcess(bin: string, args: string[], ctx: AgentCtx): Promise<string> {
+export function runProcess(bin: string, args: string[], ctx: AgentCtx, env?: NodeJS.ProcessEnv): Promise<string> {
   // Rejects with the process's stdout on `.out` so adapters can still read usage from a failed run.
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd: ctx.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, args, { cwd: ctx.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], ...(env && { env: { ...process.env, ...env } }) });
     if (child.pid) ctx.onPid(child.pid);
     let out = "";
     let err = "";
@@ -226,10 +251,11 @@ async function cliAgent(
   args: string[],
   ctx: AgentCtx,
   parse: (out: string) => AgentResult,
+  env?: NodeJS.ProcessEnv,
 ): Promise<AgentResult> {
   let out: string;
   try {
-    out = await runProcess(bin, args, ctx);
+    out = await runProcess(bin, args, ctx, env);
   } catch (e) {
     const failed = e as Error & { out?: string };
     if (failed.out === undefined) throw e;
@@ -245,7 +271,7 @@ async function cliAgent(
 }
 
 /** Codex CLI: `codex exec --json`. Tokens come from turn.completed events; no price is reported. */
-export const codexAgent: Agent = (ctx) =>
+const codexRun = (ctx: AgentCtx, env?: NodeJS.ProcessEnv) =>
   cliAgent(process.env.MUSTER_CODEX_BIN ?? "codex", ["exec", "--json", ...(reads(ctx.role) ? ["--sandbox", "read-only"] : ["--full-auto"]), "-C", ctx.cwd, "--", ctx.goal], ctx, (out) => {
     let input = 0, output = 0, summary = "", seen = false;
     for (const e of jsonObjects(out)) {
@@ -255,7 +281,21 @@ export const codexAgent: Agent = (ctx) =>
       if (text) summary = text;
     }
     return { summary: summary || out.slice(-500), costUsd: null, inputTokens: seen ? input : null, outputTokens: seen ? output : null };
-  });
+  }, env);
+
+
+/** An Answer runs with a scratch Codex home holding only the sign-in, so no configured server, profile or hook is there to reach outside the read-only sandbox. */
+export const codexAgent: Agent = async (ctx) => {
+  if (ctx.role !== "answer") return codexRun(ctx);
+  const scratch = mkdtempSync(join(tmpdir(), "muster-codex-"));
+  try {
+    const auth = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
+    if (existsSync(auth)) copyFileSync(auth, join(scratch, "auth.json"));
+    return await codexRun(ctx, { CODEX_HOME: scratch });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+};
 
 /** Gemini CLI: `gemini -p`, JSON output with per-model token stats. No price is reported. */
 export const geminiAgent: Agent = (ctx) =>

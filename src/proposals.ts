@@ -153,9 +153,9 @@ export async function approveOption(d: AskDeps, id: number, option: number, proj
   if (!o) throw new Error("Pick an option first.");
   const notes = p.notes.filter((n) => n.option === option);
   const request = `Build: ${p.goal}\n\nChosen option: ${o.title}. ${o.summary}${notes.length ? `\n\nNotes to keep:\n${notes.map((n) => `- ${n.target}: ${n.text}`).join("\n")}` : ""}\n\nBuild this option.`;
-  // A planned proposal keeps the project it was routed to while that project still exists; any other is routed or picked as before.
+  // A planned proposal builds in the project it was routed to while that project exists, whatever the request names; any other is routed or picked as before.
   const planned = p.project && d.store.project(p.project) ? [p.project] : undefined;
-  const reply = await askBar(d, request, projects?.length ? projects : planned, { forceChange: true });
+  const reply = await askBar(d, request, planned ?? projects, { forceChange: true });
   if (reply.kind === "started" || reply.kind === "proposed") d.store.setProposal(id, "approved", { picked: option, mission_id: reply.mission });
   return reply;
 }

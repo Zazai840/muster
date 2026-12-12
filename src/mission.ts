@@ -165,14 +165,15 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!project) throw new Error("That project is no longer in Muster.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
-  // What the person saw, as bounded reference data: the figures' readable meaning and the words each get their own share, so a long answer never cuts the figures away,
-  // and the earlier ask is only the person's own first request, never the earlier job's whole prompt, which would grow with every hop.
+  // Reference data, each part bounded: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts), what the page shows
+  // (hidden content left out, figure meaning kept) and the written answer, each cut on its own so a long answer cannot take the figures' share.
   const said = t.result?.trim() ?? "";
   const drawn = plainText(t.output ?? "");
   const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
-  const parts = [drawn && !said.includes(drawn) ? `The page's figures and words:\n${cut(drawn)}` : "", said ? `The written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
-  const earlier = t.goal.split("\n\nThis follows an earlier job:")[0].slice(0, 2000);
-  const goal = `${ask}\n\nThis follows an earlier job: "${earlier}". Its result was:\n${parts}`;
+  const carried = /^Original request: (.*)$/m.exec(t.goal)?.[1];
+  const origin = (carried ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal.split("\n")[0]).replace(/\s+/g, " ").slice(0, 2000);
+  const reference = [`Original request: ${origin}`, drawn && !said.includes(drawn) ? `What the page shows:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" } };
   const mission = d.store.addMission(ask, [job], d.agentName);
   d.start(mission);
