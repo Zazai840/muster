@@ -356,7 +356,7 @@ test("both follow-up actions carry exactly what the output route says is shown",
     else if (task !== blank) assert.ok(carried.includes(label), `${what}: the label is shown`);
     else assert.ok(carried.includes("The written answer, on Muster's own page.") && !carried.includes("rect"), "the fallback's own text, as the person reads it");
     if (task === early) assert.equal(carried.length, 50_000, "an answer that already says the page's words keeps the whole allowance, nothing reserved");
-    for (const kind of ["answer", "change"] as const) {
+    for (const kind of task === change ? (["answer"] as const) : (["answer", "change"] as const)) {
       await call("/api/outputs/follow-up", { id: task.id, kind, text: "more" });
       await until((s) => s.team.length >= ++n);
       const goal = store.tasks(store.runIds().at(-1)!)[0].goal;

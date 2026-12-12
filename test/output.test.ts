@@ -267,13 +267,30 @@ test("a Stop during the Answer's final space preparation starts no agent", async
   const launched: string[] = [];
   const agent: Agent = async (c) => { launched.push(c.role ?? "none"); return fakeAgent(c); };
   const resolve = (async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false } })) as any;
-  const stop = (async () => { while (!existsSync(started)) await new Promise((r) => setTimeout(r, 10)); killTask(store, id); })();
+  const deadline = Date.now() + 10_000;
+  const stop = (async () => { while (!existsSync(started) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10)); killTask(store, id); })();
   try {
     await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } }, policy: { claude: [], codex: [], probe: { env: { ANTHROPIC_API_KEY: "k" }, platform: "linux", resolve, enforced: () => true } } });
     await stop;
   } finally {
     process.env.PATH = path;
   }
+  assert.deepEqual(launched, [], "no agent started");
+  assert.equal(store.task(id)!.status, "killed");
+});
+
+// Intent: finding answer-stop-during-admission - a Stop already saved on the task row counts even before the fleet's 100 ms poll has turned it into an abort, so it holds at the launch boundary.
+test("a Stop saved during the policy read, before any poll, starts no agent", async () => {
+  const fx = fixtureRepo([]);
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  const run = store.createRoutedRun("claude", 1, base, [{ goal: "show how it reads", kind: "answer", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  const [id] = store.tasks(run).map((t) => t.id);
+  const launched: string[] = [];
+  const agent: Agent = async (c) => { launched.push(c.role ?? "none"); return fakeAgent(c); };
+  // The Stop lands inside the policy read, microseconds after the task starts and long before the first poll.
+  const resolve = (async () => { killTask(store, id); return { effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false } }; }) as any;
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } }, policy: { claude: [], codex: [], probe: { env: { ANTHROPIC_API_KEY: "k" }, platform: "linux", resolve, enforced: () => true } } });
   assert.deepEqual(launched, [], "no agent started");
   assert.equal(store.task(id)!.status, "killed");
 });
@@ -516,6 +533,11 @@ test("reading a deeply nested or huge page stays fast", () => {
     ["<style>.legend + .z{width:9px;height:9px}</style><svg><rect class='legend'/></svg>", false, false],
     ["<style>.legend .p{width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
     ["<style>.q, .p:hover{width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
+    // Intent: finding output-nested-geometry-context - a quoted attribute value with a space is part of one compound, and an ancestor name inside :is() or :where() is not the shape.
+    ["<style>[data-role=\"flow box\"]{width:9px;height:9px}</style><svg><rect data-role='flow box'/></svg>", true, false],
+    ["<style>.p{&[title=\"a b\"]{width:9px;height:9px}}</style><svg><rect class='p' title='a b'/></svg>", true, false],
+    ["<style>:is(.p .legend){width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>:where(.legend .p){width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
   assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
@@ -661,6 +683,8 @@ test("an Answer is refused where its read-only boundary cannot be established", 
 
 // Intent: the captain's choice on Codex sign-ins - a Codex Answer runs with a scratch home that holds no sign-in and no config (the key comes in the environment); other roles keep the person's own home.
 test("a Codex Answer gets an empty scratch home and the key from the environment", async () => {
+  // The Answer home this fixture will use is checked to be inside the file's own temp directory before the adapter can create, link or remove anything there.
+  const mine = answerHome();
   const home = mkdtempSync(join(tmpdir(), "muster-codexhome-"));
   writeFileSync(join(home, "auth.json"), "{}");
   writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\ncommand='x'\n");
@@ -675,9 +699,8 @@ test("a Codex Answer gets an empty scratch home and the key from the environment
   try {
     const ctx = { goal: "g", cwd: tmpdir(), signal: new AbortController().signal, isolated: true, onPid: () => {} };
     assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: [] key=stand-in", "no file of the person's home, sign-in included, is in the Answer's");
-    assert.equal(readFileSync(seen, "utf8").trim(), answerHome());
+    assert.equal(readFileSync(seen, "utf8").trim(), mine);
     assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
-    const mine = answerHome();
     // A link an earlier build left is removed; a configuration file, a regular sign-in file or a home open to other accounts is refused before Codex starts.
     symlinkSync(join(home, "auth.json"), join(mine, "auth.json"));
     assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: [] key=stand-in");
@@ -691,8 +714,9 @@ test("a Codex Answer gets an empty scratch home and the key from the environment
     chmodSync(mine, 0o755);
     await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not private/);
   } finally {
-    rmSync(answerHome(), { recursive: true, force: true });
+    // The environment is put back first, so a failed cleanup cannot leave the stand-in in place.
     delete process.env.SEEN;
     for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]], ["CODEX_API_KEY", save[2]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    rmSync(mine, { recursive: true, force: true });
   }
 });

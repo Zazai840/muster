@@ -91,6 +91,8 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
     // ELEMSTYLE sizes a bare shape through an element selector, UNRELATED has a stylesheet that cannot reach its only shape.
     if (goal.includes("ELEMSTYLE")) return { summary: `<muster-output><style>rect{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect id="el"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     if (goal.includes("UNRELATED")) return { summary: `<muster-output><style>#other{fill:red}</style><svg role="img" aria-label="An empty figure"><rect class="nothing"/></svg></muster-output>\nThe answer is written here, outside the drawing.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+    if (goal.includes("ATTRSTYLE")) return { summary: `<muster-output><style>[data-role="flow box"]{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect data-role="flow box"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+    if (goal.includes("ANCESTORIS")) return { summary: `<muster-output><style>:is(.nothing .legend){width:120px;height:30px;fill:red}</style><svg role="img" aria-label="An empty figure"><rect class="nothing"/></svg></muster-output>\nThe answer is written here, outside the drawing.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     // STYLED draws a figure whose size comes from the page's own stylesheet, selected by id, with words outside the page.
     if (goal.includes("STYLED")) return { summary: `<muster-output><style>#box{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect id="box"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     const page = `<muster-output><h1>How Muster works</h1><svg viewBox="0 0 280 44" width="100%" role="img" aria-label="Ask, then plan, then the team works in spaces, then an output"><rect x="2" y="6" width="58" height="32" rx="6" style="fill:var(--panel)"/><text x="31" y="26" text-anchor="middle" style="fill:var(--text)">Ask</text><path d="M62 22h14" style="stroke:var(--good)"/><rect x="78" y="6" width="58" height="32" rx="6" style="fill:var(--panel)"/><text x="107" y="26" text-anchor="middle" style="fill:var(--text)">Plan</text><path d="M138 22h14" style="stroke:var(--good)"/><rect x="154" y="6" width="58" height="32" rx="6" style="fill:var(--panel)"/><text x="183" y="26" text-anchor="middle" style="fill:var(--text)">Work</text><path d="M214 22h14" style="stroke:var(--good)"/><rect x="220" y="6" width="58" height="32" rx="6" style="fill:var(--good)"/><text x="249" y="26" text-anchor="middle" style="fill:var(--page)">Output</text></svg><p>You ask. The Planner splits it into jobs. The team works on them in spaces. Every job ends in one output you can read here.</p></muster-output>`;
@@ -207,6 +209,8 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
   return async ({ goal, cwd, signal, isolated, onPid, role, resume }) => {
     const query: ClaudeQuery =
       queryFn ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ClaudeQuery);
+    // A Stop during the import above fired before the listener below existed.
+    signal.throwIfAborted();
     const abortController = new AbortController();
     signal.addEventListener("abort", () => abortController.abort(), { once: true });
     // Outside an isolated space the agent may edit files but not run arbitrary commands unprompted.
@@ -215,6 +219,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       : { permissionMode: "acceptEdits" };
     // The SDK's own spawn would leave the Claude process in muster's group, out of reach of kill and resume.
     const spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }: SpawnOptions) => {
+      signal.throwIfAborted();
       const child = spawn(command, args, { cwd, env: env as NodeJS.ProcessEnv, detached: true, stdio: ["pipe", "pipe", "inherit"] });
       if (child.pid) onPid(child.pid);
       signal.addEventListener("abort", () => child.pid && killGroup(child.pid), { once: true });

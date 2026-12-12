@@ -52,6 +52,16 @@ type Rules = { any: boolean; names: Set<string> };
  * `& .q` and `& > .q` only match descendants; `.legend:not(.a .b) .swatch` ends in a different element; `:not(&)` and `:has(&)` do not select the element itself.
  * One pass: each character is read once, and arguments nested past depth 3 are skipped by counting parentheses, never by recursing.
  */
+/** The index just past an attribute selector that starts at `i` (`[`), so a quoted value holding spaces, commas or brackets is never read as selector syntax. */
+function pastAttr(sel: string, i: number): number {
+  let q = "";
+  for (; i < sel.length; i++) {
+    const ch = sel[i];
+    if (q) { if (ch === q) q = ""; } else if (ch === '"' || ch === "'") q = ch; else if (ch === "]") return i + 1;
+  }
+  return i;
+}
+
 function matchesSelf(sel: string): boolean {
   let i = 0;
   const list = (depth: number): boolean => {
@@ -60,6 +70,7 @@ function matchesSelf(sel: string): boolean {
     for (; i < sel.length; i++) {
       const ch = sel[i];
       if (ch === ")") return any || self;
+      if (ch === "[") { if (moved) { self = false; seen = false; } moved = false; seen = true; i = pastAttr(sel, i) - 1; continue; }
       if (/[\s>+~]/.test(ch)) { moved ||= seen; ident = ""; continue; }
       if (moved && ch !== ",") { self = false; seen = false; }
       moved = false;
@@ -78,22 +89,28 @@ function matchesSelf(sel: string): boolean {
 }
 
 /** The part of a selector that names the element a rule sizes: each list item's last compound, with `:not()`, `:has()` and other functions dropped (`:is()` and `:where()` kept), so an ancestor, a sibling or an excluded name is never credited. */
-function subject(sel: string): string {
+function subject(sel: string, level = 0): string {
   let out = "", cur = "", depth = 0, moved = false;
+  const start = () => { if (moved && !depth) { cur = ""; moved = false; } };
   for (let i = 0; i < sel.length; i++) {
     const ch = sel[i];
+    if (ch === "[") { start(); const j = pastAttr(sel, i); cur += sel.slice(i, j); i = j - 1; continue; }
     if (ch === ":") {
       const m = /^:{1,2}([\w-]+)\(/.exec(sel.slice(i, i + 40));
-      if (m && !/^(?:is|where|matches)$/i.test(m[1])) {
+      if (m) {
         let d = 0, j = i + m[0].length - 1;
         for (; j < sel.length; j++) { if (sel[j] === "(") d++; else if (sel[j] === ")" && --d === 0) break; }
+        start();
+        // :is() and :where() are read the same way as the whole selector, so a name in an ancestor position inside them is not credited either.
+        // Past three levels the arguments are credited whole: a few extra names keep a drawing, and the work stays one pass per level.
+        if (/^(?:is|where|matches)$/i.test(m[1])) { const args = sel.slice(i + m[0].length, j); cur += " " + (level < 3 ? subject(args, level + 1) : args) + " "; }
         i = j; continue;
       }
     }
     if (ch === "(") depth++; else if (ch === ")") depth = Math.max(0, depth - 1);
     if (!depth && ch === ",") { out += " " + cur; cur = ""; moved = false; continue; }
     if (!depth && /[\s>+~]/.test(ch)) { moved = true; continue; }
-    if (moved && !depth) { cur = ""; moved = false; }
+    start();
     cur += ch;
   }
   return out + " " + cur;

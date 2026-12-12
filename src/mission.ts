@@ -161,6 +161,8 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!t || !outputFor(t)) throw new Error("There is no output to follow up.");
   const project = t.project && d.store.project(t.project);
   if (!project) throw new Error("That project is no longer in Muster.");
+  // Save as a doc writes files, so it is offered only on a finished Answer; the window hides it elsewhere and the service refuses it the same way.
+  if (kind === "change" && !(t.kind === "answer" && t.status === "done")) throw new Error("Save as a doc is only for a finished Answer.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
   // Reference data: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts) and the same bounded readable companion the output shows.

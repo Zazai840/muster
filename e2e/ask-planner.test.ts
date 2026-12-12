@@ -338,6 +338,35 @@ test("arrow keys move between outputs and a refresh does not reload the page", a
   assert.equal(await page.evaluate(() => (window as any).kept === document.querySelector("iframe.outframe")), true, "the frame was replaced by a refresh");
 });
 
+// Intent: finding output-frame-reloads-after-disclosure - opening the words and then an unrelated refresh leave the frame, the open disclosure and the focus on it exactly as they were, on Outputs and under the bar.
+test("opening the words and then an unrelated refresh keep the frame, the disclosure and its focus", async (t) => {
+  process.env.MUSTER_FAKE_MS = "1";
+  t.after(() => { delete process.env.MUSTER_FAKE_MS; });
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "@web show me one; show me two");
+  await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((st) => st.outputs.length === 2));
+  const surfaces: [string, string][] = [["#ask-out", "iframe.askframe"], ["#o-frame", "iframe.outframe"]];
+  for (const [i, [scope, frame]] of surfaces.entries()) {
+    if (i === 1) await page.evaluate(() => (location.hash = "#outputs"));
+    await page.locator(`${scope} ${frame}`).first().waitFor();
+    await page.evaluate((f) => ((window as any).kept = document.querySelector(f)), `${scope} ${frame}`);
+    const summary = page.locator(`${scope} details.words summary`).first();
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => Object.values(S.out.open).includes(true));
+    // Reading a different output changes the state the window receives, which repaints both surfaces.
+    // Each pass marks an output unread by the person as read; one that is still unread is chosen so the state really changes.
+    const unread: number = await page.evaluate(() => fetch("/api/state").then((r) => r.json()).then((st) => st.outputs.find((o: any) => !o.seen)?.id ?? -1));
+    assert.ok(unread > 0, `${scope}: an unread output is left to change the state`);
+    await page.evaluate((id) => fetch("/api/outputs/seen", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }), unread);
+    await page.waitForFunction((id) => S.data.outputs.find((o: any) => o.id === id)?.seen === true, unread);
+    assert.equal(await page.evaluate((f) => (window as any).kept === document.querySelector(f), `${scope} ${frame}`), true, `${scope}: the frame was replaced by a refresh`);
+    assert.equal(await page.locator(`${scope} details.words`).first().getAttribute("open"), "", `${scope}: the words stay open`);
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "SUMMARY", `${scope}: the focus stays on the disclosure`);
+  }
+});
+
 // Intent: finding output-load-never-retries - a page that failed to load can be tried again, and a loaded page then draws.
 test("a failed page load offers Try again", async (t) => {
   const s = await served(t);
@@ -515,7 +544,8 @@ test("a styled figure is drawn at its stylesheet's size, with readable words, un
 });
 
 // Intent: finding page-can-omit-answer - an element selector in the page's stylesheet sizes a bare figure (kept, drawn at that size), and a stylesheet that cannot reach the only shape leaves a known blank (replaced), on the bar and on Outputs.
-for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false]] as const) {
+// Intent: finding output-nested-geometry-context - a quoted attribute value holding a space still sizes its shape (drawn), and a name in an ancestor position inside :is() does not (replaced).
+for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false], ["ATTRSTYLE", true], ["ANCESTORIS", false]] as const) {
   test(`a stylesheet ${drawn ? "that reaches" : "that cannot reach"} the figure: ${drawn ? "drawn at its size" : "replaced by the written answer"} on the bar and on Outputs`, async (t) => {
     const s = await served(t);
     const page = await open(s.url);

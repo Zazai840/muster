@@ -436,25 +436,26 @@ const frameDocOf = (html, light) => `<!doctype html><meta http-equiv="Content-Se
 const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
 // The same Answer can be open under the bar and on Outputs; each surface keeps its own words state, defaulting to what the page asked for.
 const openOf = (key, surface) => S.out.open[`${key}#${surface}`] ?? S.out.open[key];
-function shownDoc(id, page, surface) {
-  const key = pageKey(id), slot = `${surface}:${id}`, kept = docs.get(slot), light = isLight();
+function shownDoc(id, page) {
+  const key = pageKey(id), slot = String(id), kept = docs.get(slot), light = isLight();
   if (kept && kept.key === key && kept.page === page && kept.light === light) return kept;
   const w = S.out.words[key];
   // The cleaned page may draw less than it says (a stylesheet can hide words), so the words stay readable under it, open when the page carries a stylesheet.
   const entry = { key, page, light, markup: esc(frameDocOf(page, light)), text: w ? `<p class="textalt">${esc(w)}</p>` : "" };
   docs.set(slot, entry);
   const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
-  for (const k of docs.keys()) if (!live.has(Number(k.slice(k.indexOf(":") + 1))) && k !== slot) docs.delete(k);
+  for (const k of docs.keys()) if (!live.has(Number(k)) && k !== slot) docs.delete(k);
   return entry;
 }
 // What the reader opened or closed is kept per page and surface, so a repaint (a change of Appearance, a refreshed state) builds each copy as they left it.
 document.addEventListener("toggle", (e) => { const o = e.target.dataset?.o; if (o && e.target.classList.contains("words") && S.data) S.out.open[`${pageKey(Number(o))}#${e.target.dataset.s}`] = e.target.open; }, true);
-// The disclosure is built each time from the surface's current state; only the escaped page and words are cached.
+// The markup never names whether the disclosure is open, so toggling it leaves the markup unchanged and nothing is repainted; syncWords sets the state on the element after a repaint.
 const frameFor = (id, title, page, cls = "outframe") => {
-  const d = shownDoc(id, page, cls);
-  const alt = d.text ? `<details class="words" data-o="${id}" data-s="${cls}"${openOf(d.key, cls) ? " open" : ""}><summary>Read it as text</summary>${d.text}</details>` : "";
+  const d = shownDoc(id, page);
+  const alt = d.text ? `<details class="words" data-o="${id}" data-s="${cls}"><summary>Read it as text</summary>${d.text}</details>` : "";
   return `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${d.markup}"></iframe>${alt}`;
 };
+const syncWords = (root) => root?.querySelectorAll("details.words").forEach((el) => { const want = !!openOf(pageKey(Number(el.dataset.o)), el.dataset.s); if (el.open !== want) el.open = want; });
 async function loadPage(id) {
   const key = pageKey(id);
   if (S.out.pages[key] !== undefined) return;
@@ -506,6 +507,7 @@ function renderOutputs() {
   patch("o-frame", typeof page === "string" ? frameFor(cur.id, cur.title, page)
     : page ? `<p class="err" role="alert">The page couldn't be loaded.</p><div class="actions"><button class="glass" data-oact="reload"${dis}>Try again</button></div>`
     : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`);
+  syncWords($("#o-frame"));
   const mine = draft(cur.id);
   const asking = mine.asking;
   const follow = asking ? `<div class="note"><label for="ofollow">What do you want to know next?</label><textarea id="ofollow" rows="3">${esc(mine.text)}</textarea></div>` : "";
@@ -621,6 +623,7 @@ function renderAsk() {
       let el = slots.querySelector(`[data-ask-job="${x.id}"]`);
       if (!el) { el = document.createElement("div"); el.dataset.askJob = x.id; slots.appendChild(el); }
       if (askJobs.get(String(x.id)) !== html) { askJobs.set(String(x.id), html); el.innerHTML = html; }
+      syncWords(el);
     });
     // Each link is its own element, added, retitled or removed alone, so the one with keyboard focus keeps it.
     const ul = $("#ask-links");

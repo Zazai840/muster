@@ -106,10 +106,15 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       total.outputTokens = sum(total.outputTokens, u.outputTokens);
     };
     const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
+    // A Stop saved by `muster kill` or Planner is read from the row itself, so it counts before the 100 ms poll has turned it into an abort.
+    const halt = () => {
+      if (store.task(t.id)?.kill_requested) ac.abort();
+      ac.signal.throwIfAborted();
+    };
     const call = async (ctx: Parameters<Agent>[0], who: Agent = agent) => {
       try {
         // An agent never starts once Stop has been pressed, however late in the preparation.
-        ctx.signal.throwIfAborted();
+        halt();
         const r = await who(ctx);
         spend(r);
         if (ctx.role === "code" && r.session) session = r.session;
@@ -153,17 +158,17 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         const refusal = await answerRefusal(run.agent, o.policy?.claude, o.policy?.codex, o.policy?.probe);
         if (refusal) throw new Error(refusal);
         // A Stop that came during the check above fired before the agent could listen for it, so it is read here, and again once the space exists.
-        ac.signal.throwIfAborted();
+        halt();
         // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
         space = await provider.create(t.id, base, "-answer");
-        ac.signal.throwIfAborted();
+        halt();
         const dir = space.path;
         const chmod = (mode: string) => (process.platform === "win32" ? Promise.resolve() : exec("chmod", ["-R", mode, dir]));
         let r!: AgentResult;
         await chmod("a-w");
         try {
           // A Stop during the permission change above is the last one the agent could miss.
-          ac.signal.throwIfAborted();
+          halt();
           try {
             r = await call({ goal: buildAnswerPrompt(t.goal), brief: t.goal, role: "answer", cwd: dir, signal: ac.signal, isolated: space.isolated, onPid });
           } catch (e) {
@@ -173,7 +178,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         } finally {
           await chmod("u+w");
         }
-        ac.signal.throwIfAborted();
+        halt();
         // --ignored: an ignored file is a change too. A moved HEAD is one as well.
         const touched = (await git(dir, "status", "--porcelain", "--ignored")).stdout.trim() || (await space.head()) !== base;
         if (touched) throw new Error(READ_ONLY_BROKEN);
