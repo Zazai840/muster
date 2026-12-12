@@ -2,7 +2,7 @@ import { activeMerge, type Kind, type Task } from "./db.ts";
 import type { Facts } from "./checks.ts";
 import { flagFor, reportSections } from "./inbox.ts";
 
-import { drawsSomething, plainText } from "./page.ts";
+import { drawsSomething, drawsSurely, plainText } from "./page.ts";
 
 export { OUTPUT_BRIEF, splitOutput } from "./page.ts";
 
@@ -103,14 +103,15 @@ export function pageFor(t: Task): string | null {
 }
 
 /** The page, and for an agent's own page the answer's words too: the window keeps them readable beside the frame, since no server-side test can say what a browser will show. */
-export function pageAndWords(t: Task): { html: string; words: string } | null {
+export function pageAndWords(t: Task): { html: string; words: string; open: boolean } | null {
   const state = endState(t);
   if (!state) return null;
   if (t.output && drawsSomething(t.output)) {
     const said = t.result?.trim() ?? "", drawn = plainText(t.output);
     // The words are the agent's own (written answer, then every word the page carries, shown or not). A bare drawing says so instead of being given words it did not write.
     const words = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n") || "The agent sent no explanation with this drawing.";
-    return { html: t.output, words: words.slice(0, WORDS_CAP) };
+    // A page whose drawing may be blank (shapes sized only by its stylesheet, or by nothing it says) has its words open, never collapsed behind it.
+    return { html: t.output, words: words.slice(0, WORDS_CAP), open: !drawsSurely(t.output) || /<style\b/i.test(t.output) };
   }
-  return { html: fallbackPage(t, state), words: "" };
+  return { html: fallbackPage(t, state), words: "", open: false };
 }

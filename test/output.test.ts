@@ -165,6 +165,17 @@ test("a drawing's readable words are the agent's own or say none were sent", () 
   assert.equal(w, "Plan feeds Work", "a word a stylesheet might show is kept");
 });
 
+// Intent: finding page-can-omit-answer - a shape sized only by a class, id or style may paint nothing, so its page keeps its words open beside it; a shape its own attributes size, or any visible text, does not need that.
+test("a page that may paint nothing has its words open", () => {
+  const open = (output: string) => pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "Written answer.", output }))!.open;
+  assert.equal(open("<svg><rect class='x'/></svg>"), true, "a class no one defines");
+  assert.equal(open("<svg><rect id='x'/></svg>"), true);
+  assert.equal(open("<style>.x{fill:red}</style><p>Plain words</p><svg><rect width='3' height='3'/></svg>"), true, "a page with its own sheet");
+  assert.equal(open("<svg><rect width='3' height='3'/></svg>"), false);
+  assert.equal(open("<p>Plain words</p>"), false);
+  assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: "<svg><rect class='x'/></svg>" }))!.words, "The agent sent no explanation with this drawing.");
+});
+
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
 test("the fallback page keeps every paragraph of a long answer", () => {
   const paras = Array.from({ length: 9 }, (_, i) => `Paragraph ${i + 1} ${"word ".repeat(120)}`.trim());

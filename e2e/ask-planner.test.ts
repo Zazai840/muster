@@ -8,7 +8,7 @@ import { chromium, type Browser, type Page, type TestContext } from "playwright-
 import { Store } from "../src/db.ts";
 import { fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
-import { fixtureRepo } from "../test/helpers.ts";
+import { fixtureRepo, fakeGithub } from "../test/helpers.ts";
 
 const axe = createRequire(import.meta.url).resolve("axe-core");
 const SHOTS = process.env.E2E_SHOTS ?? mkdtempSync(join(tmpdir(), "muster-shots-"));
@@ -24,7 +24,7 @@ async function served(t: TestContext, spaces = 4) {
   const store = new Store(join(home, "muster.db"));
   store.addProject({ name: "web", repo: web.dir, aliases: [], spaces });
   store.addProject({ name: "api", repo: api.dir, aliases: [], spaces });
-  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent } });
+  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent }, github: fakeGithub() });
   process.env.E2E_HOME = home;
   t.after(async () => { await s.close(); store.close(); });
   return s;
@@ -428,6 +428,52 @@ test("a styled figure is drawn at its stylesheet's size, with readable words, un
   await readable("#o-frame");
 });
 
+// Intent: finding page-can-omit-answer - a fragment whose only shape nothing sizes still has its separately written answer readable and open on the bar and on Outputs.
+test("a blank figure leaves the written answer open on the bar and on Outputs", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "show me the BLANKSHAPE figure");
+  await page.getByRole("button", { name: "web" }).click();
+  await page.locator("[data-pick-go]").click();
+  await page.locator("#ask-out details.words").waitFor();
+  const openIn = async (scope: string) => {
+    assert.equal(await page.locator(`${scope} details.words`).getAttribute("open"), "", `${scope}: words open`);
+    const text = await page.locator(`${scope} .textalt`).innerText();
+    assert.match(text, /The answer is written here, outside the drawing\./);
+    assert.match(text, /An empty figure/);
+  };
+  await openIn("#ask-out");
+  await page.locator("#ask-out a").click();
+  await page.locator("#o-frame details.words").waitFor();
+  await openIn("#o-frame");
+});
+
+// Intent: finding output-reprocesses-markup - a reply for an earlier state of a job, arriving after the reply for its current state, neither replaces the page being read nor evicts it, and nothing is fetched again.
+test("a late reply for an earlier state leaves the current page mounted", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: "add a limiter", kind: "change", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  const id = store.tasks(run)[0].id;
+  const facts = { gate: { state: "failed", tail: "# fail 2" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "x" }, report: { state: "ok", title: "feat: limiter" } };
+  store.update(id, { status: "done", finished_at: 5, branch: "muster/x", facts: JSON.stringify(facts), result: "Title: feat: limiter" });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  let requests = 0, release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route("**/api/output?*", async (r) => { if (requests++ === 0) await gate; await r.continue(); });
+  await page.goto(s.url + "#outputs");
+  await page.waitForFunction(() => document.querySelector("#o-list [data-okey]"));
+  store.update(id, { verdict: "dropped", decided_at: Date.now() });
+  await page.waitForFunction(() => /then Done/.test(document.querySelector("iframe.outframe")?.getAttribute("srcdoc") ?? ""));
+  release();
+  await page.waitForTimeout(500);
+  assert.equal(requests, 2, "the earlier state was fetched once and the current one once");
+  assert.match((await page.locator("iframe.outframe").getAttribute("srcdoc"))!, /then Done/);
+  assert.deepEqual(await page.evaluate((i) => Object.keys(S.out.pages).filter((k) => k.startsWith(`${i}|`)).length, id), 1);
+  await ctx.close();
+  store.close();
+});
+
 // Intent: finding output-actions-start-duplicate-jobs - a follow-up answered late on one output never clears or overwrites what is typed on another, and its message stays with its own output.
 test("a follow-up sent from one output does not disturb the draft on another", async (t) => {
   const s = await served(t);
@@ -452,6 +498,31 @@ test("a follow-up sent from one output does not disturb the draft on another", a
   await page.getByRole("option", { name: /show 1/ }).click();
   assert.equal(await page.locator("#ofollow").inputValue(), "question for one", "the draft on the other output survived");
   assert.equal(await page.getByText("Asked. The answer will appear here.").count(), 0, "the message belongs to the first output");
+  store.close();
+});
+
+// Intent: finding output-actions-start-duplicate-jobs - an action that succeeds clears only the draft it sent: Save as a doc leaves an unsent follow-up, and a follow-up keeps what was typed after it was sent.
+test("a successful action keeps text it did not send", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: "show it", kind: "answer", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  store.update(store.tasks(run)[0].id, { status: "done", finished_at: 5, result: "an answer", output: "<h1>Answer</h1>" });
+  const page = await open(s.url, { hash: "#outputs" });
+  let release!: () => void, gate = new Promise<void>((r) => (release = r));
+  await page.route("**/api/outputs/follow-up", async (r) => { await gate; await r.continue(); });
+  await page.getByRole("button", { name: "Ask a follow-up" }).click();
+  await page.locator("#ofollow").fill("an unsent question");
+  await page.getByRole("button", { name: "Save as a doc" }).click();
+  release();
+  await page.getByText("Saving it as a doc.").waitFor();
+  assert.equal(await page.locator("#ofollow").inputValue(), "an unsent question", "Save as a doc does not send the follow-up, so it keeps it");
+  gate = new Promise<void>((r) => (release = r));
+  await page.locator('[data-oact="follow-yes"]').click();
+  await page.locator("#o-foot").getByText("Sending...").waitFor();
+  await page.locator("#ofollow").fill("an unsent question and then more");
+  release();
+  await page.getByText("Asked. The answer will appear here.").waitFor();
+  assert.equal(await page.locator("#ofollow").inputValue(), "an unsent question and then more", "text typed after the send stays");
   store.close();
 });
 

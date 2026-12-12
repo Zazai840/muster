@@ -44,16 +44,15 @@ const num = (attrs: string, name: string) => {
 };
 const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']?[^"'\\s]`, "i").test(attrs);
 
-/** Whether a shape has size: a rect needs width and height, a circle a radius, a path its data. */
-function sized(tag: string, attrs: string): boolean {
-  // Geometry may come from the page's own stylesheet (selected by class, id or a style attribute); whether it applies is the browser's to say, so such a shape counts.
-  if (has(attrs, "class") || has(attrs, "style") || has(attrs, "id")) return true;
-  if (tag === "rect") return (num(attrs, "width") ?? 0) > 0 && (num(attrs, "height") ?? 0) > 0;
-  if (tag === "circle") return (num(attrs, "r") ?? 0) > 0;
-  if (tag === "ellipse") return (num(attrs, "rx") ?? 0) > 0 && (num(attrs, "ry") ?? 0) > 0;
-  if (tag === "path") return has(attrs, "d");
-  if (tag === "polygon" || tag === "polyline") return has(attrs, "points");
-  return true;
+/** How sure a shape is to have size: 2 when its own attributes give it (a rect needs width and height, a circle a radius, a path its data), 1 when only a class, id or style may (the page's stylesheet is the browser's to apply), 0 when nothing can. */
+function sized(tag: string, attrs: string): 0 | 1 | 2 {
+  const own = tag === "rect" ? (num(attrs, "width") ?? 0) > 0 && (num(attrs, "height") ?? 0) > 0
+    : tag === "circle" ? (num(attrs, "r") ?? 0) > 0
+    : tag === "ellipse" ? (num(attrs, "rx") ?? 0) > 0 && (num(attrs, "ry") ?? 0) > 0
+    : tag === "path" ? has(attrs, "d")
+    : tag === "polygon" || tag === "polyline" ? has(attrs, "points")
+    : true;
+  return own ? 2 : has(attrs, "class") || has(attrs, "style") || has(attrs, "id") ? 1 : 0;
 }
 
 /**
@@ -61,24 +60,25 @@ function sized(tag: string, attrs: string): boolean {
  * With `labels`, figure titles, descriptions and labels (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader.
  * Without, only what is drawn is counted. Work is linear: ancestor facts are counters, and input past `WALK_CAP` is not read.
  */
-function walk(html: string, labels: boolean): { text: string; shapes: number } {
+function walk(html: string, labels: boolean, only = false): { text: string; shapes: number; maybe: number } {
   html = html.slice(0, WALK_CAP);
   // A tag needs a closing ">" after it, so nothing past the last one is a tag: each opening is then matched once, never searched for to the end of the input.
   const end = html.lastIndexOf(">") + 1;
   let tail = html.slice(end).replace(/<!--[\s\S]*$/, "");
   html = html.slice(0, end);
-  const out = { text: "", shapes: 0 };
-  const stack: { tag: string; off: boolean; defs: boolean; svg: boolean }[] = [];
+  const out = { text: "", shapes: 0, maybe: 0 };
+  let metaN = 0;
+  const stack: { tag: string; off: boolean; defs: boolean; svg: boolean; meta: boolean }[] = [];
   let offN = 0, defsN = 0, svgN = 0;
   const ids = new Set<string>(), uses: string[] = [];
   const gone = new RegExp(`^(?:${GONE}|canvas${labels ? "" : `|${UNDRAWN}`})$`);
   const isDefs = new RegExp(`^(?:${DEFS})$`);
   const open = new Map<string, number>();
-  const pop = () => { const e = stack.pop()!; open.set(e.tag, open.get(e.tag)! - 1); offN -= +e.off; defsN -= +e.defs; svgN -= +e.svg; };
+  const pop = () => { const e = stack.pop()!; open.set(e.tag, open.get(e.tag)! - 1); offN -= +e.off; defsN -= +e.defs; svgN -= +e.svg; metaN -= +e.meta; };
   let at = 0;
   const re = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)([^>]*)>/gi;
   for (let m: RegExpExecArray | null; (m = re.exec(html)); ) {
-    if (!offN) out.text += html.slice(at, m.index);
+    if (!offN && (!only || metaN)) out.text += html.slice(at, m.index);
     let attrs = m[3] ?? "";
     // A ">" inside a quoted attribute value ends the match early: read on to the closing quote and the next ">" (within a tag's own length) so the value stays whole.
     for (let q = unclosed(attrs), tries = 0; q && tries < 8; q = unclosed(attrs), tries++) {
@@ -104,28 +104,28 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
       if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => (x[1] ?? x[2]).replace(/</g, "&lt;").replace(/>/g, "&gt;")).join(" ")} `;
       const drawable = !defsN && !isDefs.test(tag);
       const inSvg = svgN > 0 || tag === "svg";
-      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
+      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag)) { const z = sized(tag, attrs); if (z === 2) out.shapes++; else if (z === 1) out.maybe++; }
       // A local reference (`<use href="#shape">`) draws what it points at, which the window allows.
       if (drawable && inSvg && tag === "use") { const to = /\b(?:xlink:)?href\s*=\s*["']#([\w-]+)/i.exec(attrs)?.[1]; if (to) uses.push(to.toLowerCase()); }
       if (drawable && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;
       if (labels && tag === "br") out.text += "\n\n";
     }
     if (!VOID.has(tag) && !/\/\s*$/.test(attrs)) {
-      const e = { tag, off: hidden, defs: isDefs.test(tag), svg: tag === "svg" };
+      const e = { tag, off: hidden, defs: isDefs.test(tag), svg: tag === "svg", meta: labels && (tag === "title" || tag === "desc") };
       stack.push(e);
       open.set(tag, (open.get(tag) ?? 0) + 1);
-      offN += +e.off; defsN += +e.defs; svgN += +e.svg;
+      offN += +e.off; defsN += +e.defs; svgN += +e.svg; metaN += +e.meta;
     }
   }
-  if (!offN) out.text += html.slice(at) + tail;
+  if (!offN && !only) out.text += html.slice(at) + tail;
   // A reference draws only what it points at: one to nothing in this fragment draws nothing.
   out.shapes += uses.filter((u) => ids.has(u)).length;
   return out;
 }
 
 /** The words of an HTML fragment as a reader gets them for a follow-up or a document: content hidden or removed by an attribute is left out and figure meaning is kept; a stylesheet's hiding is not judged here, so every word a page may show stays. */
-export function plainText(html: string): string {
-  return decode(walk(html, true).text.replace(/<[^<>]*>/g, " "))
+export function plainText(html: string, labelsOnly = false): string {
+  return decode(walk(html, true, labelsOnly).text.replace(/<[^<>]*>/g, " "))
     .replace(/[ \t\r\f\v]+/g, " ")
     .replace(/ ?\n ?/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -139,7 +139,7 @@ export function plainText(html: string): string {
 export function drawsSomething(html: string): boolean {
   // Never the page's own stylesheet: whether a rule wins the cascade is the browser's to say, so a page is never dropped on that guess.
   const r = walk(html, false);
-  return r.shapes > 0 || decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
+  return r.shapes > 0 || r.maybe > 0 || decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
 }
 
 /** Splits an agent's message into its words and its page. A block that is too big or draws nothing is not a page: its words stay in the text. */
@@ -152,4 +152,10 @@ export function splitOutput(message: string): { text: string; page: string | nul
   const page = message.slice(from, from + close.index).trim(), before = message.slice(0, open.index), after = message.slice(from + close.index + close[0].length);
   if (page && page.length <= PAGE_CAP && drawsSomething(page)) return { text: (before + after).trim(), page };
   return { text: (before + plainText(page) + after).trim(), page: null };
+}
+
+/** Whether the server can say the page paints: words, or a shape its own attributes size. A shape sized only by a class, id or style may paint nothing, so such a page's words are shown open beside it. */
+export function drawsSurely(html: string): boolean {
+  const r = walk(html, false);
+  return r.shapes > 0 || decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
 }

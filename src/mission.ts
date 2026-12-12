@@ -168,10 +168,12 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   // Reference data, each part bounded: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts), what the page shows
   // (hidden content left out, figure meaning kept) and the written answer, each cut on its own so a long answer cannot take the figures' share.
   const said = t.result?.trim() ?? "";
-  const drawn = plainText(t.output ?? "");
+  // A page with its own stylesheet may hide any of its words and Muster cannot render it, so only what the page says about its figures (labels, titles, descriptions) is carried from it.
+  const styled = /<style\b/i.test(t.output ?? "");
+  const drawn = plainText(t.output ?? "", styled);
   const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
   const origin = (t.origin ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal).replace(/\s+/g, " ").slice(0, 2000);
-  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `${/<style\b/i.test(t.output ?? "") ? "Words in the page (its own styles may hide some of them, and Muster cannot tell which)" : "What the page shows"}:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `${styled ? "What the page says about its figures (its own styles may hide its other words, so only labels are carried)" : "What the page shows"}:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
   const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" }, origin: origin || undefined };
   const mission = d.store.addMission(ask, [job], d.agentName);

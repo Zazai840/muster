@@ -2,13 +2,24 @@
 // so closing or quitting the window leaves the team running.
 import { app, BrowserWindow, Notification } from "electron";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, existsSync, mkdtempSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, delimiter } from "node:path";
 import { guardFrames } from "./guard.mjs";
 
 const smoke = process.argv.includes("--smoke");
-if (smoke) process.env.MUSTER_HOME = mkdtempSync(join(tmpdir(), "muster-smoke-"));
+if (smoke) {
+  // A launch check touches no account: its own home, its own Electron profile, and a stand-in `gh` ahead of any real one, so no GitHub sign-in is read.
+  const dir = mkdtempSync(join(tmpdir(), "muster-smoke-"));
+  process.env.MUSTER_HOME = join(dir, "home");
+  mkdirSync(process.env.MUSTER_HOME);
+  app.setPath("userData", join(dir, "profile"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\necho smoke\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gh.cmd"), "@echo smoke\r\n");
+  process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
+}
 const home = process.env.MUSTER_HOME || join(homedir(), ".muster");
 const root = join(import.meta.dirname, "..");
 // The launch check needs a finished output to look at, in its own disposable home.
@@ -89,6 +100,13 @@ async function listen() {
 // The launch check's look at a real Outputs frame: it is sealed, carries nothing that runs or leads away, and a navigation attempt leaves it on its own page.
 async function checkOutputFrame() {
   const js = (code) => win.webContents.executeJavaScript(code);
+  // The stand-in answered for GitHub, so no real sign-in was read.
+  let user = null;
+  for (let i = 0; i < 50 && user !== "smoke"; i++) {
+    user = await js("fetch('/api/state').then((r) => r.json()).then((s) => s.github?.user ?? null)").catch(() => null);
+    if (user !== "smoke") await sleep(100);
+  }
+  if (user !== "smoke") throw new Error(`the launch check did not run on its GitHub stand-in (user: ${user})`);
   await js("location.hash = '#outputs'");
   let frame = null;
   for (let i = 0; i < 50 && !frame; i++) {

@@ -7,7 +7,7 @@ import { Store } from "../src/db.ts";
 import { fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
-import { fixtureRepo } from "./helpers.ts";
+import { fixtureRepo, fakeGithub } from "./helpers.ts";
 
 // Intent: A132 - the planner's answer splits a goal; an answer that cannot be used is refused, not guessed at.
 test("readPlan keeps jobs that name a known project and refuses anything else", () => {
@@ -44,7 +44,7 @@ async function serving(t: TestContext, spaces = 2, files: Record<string, string>
   const store = new Store(join(home, "muster.db"));
   store.addProject({ name: "web", repo: web.dir, aliases: [], spaces });
   store.addProject({ name: "api", repo: api.dir, aliases: [], spaces });
-  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: agent } });
+  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: agent }, github: fakeGithub() });
   const call = (path: string, body?: unknown) =>
     fetch(`http://127.0.0.1:${s.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { cookie: `muster=${s.token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }).then((r) => r.json());
   const until = async (ok: (st: any) => boolean) => {
@@ -198,20 +198,24 @@ test("both follow-up actions carry bounded visible content and only the original
   }
 });
 
-// Intent: finding follow-up-drops-page - the server cannot tell what a page's own stylesheet hides, so a page with one is carried as words in its markup, never as what it shows.
-test("a follow-up does not call a stylesheet page's words what it shows", async (t) => {
+// Intent: finding follow-up-drops-page - from a page with its own stylesheet, both actions carry the figure's labels and the written answer, never its other words, which the sheet may hide; a page without one carries what it shows.
+test("both follow-up actions carry a styled page's labels and written answer, not its possibly hidden words", async (t) => {
   const { store, call, until } = await serving(t);
-  const run = store.createRoutedRun("fake", 2, "", ["<p>Plain page words</p>", "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><svg><rect class='a'/></svg>"].map((output) => ({ goal: output, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
   const [plain, styled] = store.tasks(run);
   store.update(plain.id, { status: "done", finished_at: 5, result: "", output: "<p>Plain page words</p>" });
-  store.update(styled.id, { status: "done", finished_at: 5, result: "", output: "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><svg><rect class='a'/></svg>" });
+  store.update(styled.id, { status: "done", finished_at: 5, result: "Written answer: Ask feeds Plan.", output: "<style>.h{display:none}</style><p class='h'>Maybe hidden</p><svg role='img' aria-label='Ask leads to Plan'><title>Plan feeds Work</title><rect width='9' height='9'/></svg>" });
+  await call("/api/outputs/follow-up", { id: plain.id, kind: "answer", text: "more" });
   let n = 1;
-  for (const [id, expect, refuse] of [[plain.id, /What the page shows:\nPlain page words/, /may hide/], [styled.id, /Words in the page \(its own styles may hide some of them[^)]*\):\n[^]*Maybe hidden/, /What the page shows/]] as const) {
-    await call("/api/outputs/follow-up", { id, kind: "answer", text: "more" });
+  await until((s) => s.team.length >= ++n);
+  const plainGoal = store.tasks(store.runIds().at(-1)!)[0].goal;
+  assert.match(plainGoal, /What the page shows:\nPlain page words/);
+  for (const kind of ["answer", "change"] as const) {
+    await call("/api/outputs/follow-up", { id: styled.id, kind, text: "more" });
     await until((s) => s.team.length >= ++n);
     const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
-    assert.match(goal, expect);
-    assert.doesNotMatch(goal, refuse);
+    for (const kept of ["Ask leads to Plan", "Plan feeds Work", "Written answer: Ask feeds Plan.", "only labels are carried"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
+    assert.ok(!goal.includes("Maybe hidden") && !goal.includes("What the page shows"), `${kind}: unverifiable words carried`);
   }
 });
 

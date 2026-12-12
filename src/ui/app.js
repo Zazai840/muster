@@ -6,7 +6,7 @@ const main = $("#main");
 
 const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
   pp: { sel: null, pick: {}, ver: "new", mode: "notes", screen: {}, compose: null, text: "", draft: {}, ask: null, errors: {} },
-  out: { sel: null, pages: {}, words: {}, by: {}, errors: {}, last: {}, sending: new Set() },
+  out: { sel: null, pages: {}, words: {}, open: {}, by: {}, errors: {}, last: {}, sending: new Set() },
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 const KIND = { answer: "Answer", change: "Change", propose: "Propose" };
@@ -430,7 +430,7 @@ function shownDoc(id, page) {
   if (kept && kept.key === key && kept.page === page) return kept;
   const w = S.out.words[key];
   // The cleaned page may draw less than it says (a stylesheet can hide words), so the words stay readable under it, open when the page carries a stylesheet.
-  const alt = w ? `<details class="words"${/<style\b/i.test(page) ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
+  const alt = w ? `<details class="words"${S.out.open[key] ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
   const entry = { key, page, markup: esc(frameDocOf(page)), alt };
   docs.set(id, entry);
   const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
@@ -443,10 +443,13 @@ async function loadPage(id) {
   if (S.out.pages[key] !== undefined) return;
   S.out.pages[key] = null;
   const r = await fetch(`/api/output?id=${id}`).then((x) => x.json()).catch(() => ({ error: "offline" }));
+  // A reply for a state the job has since left is dropped: it must neither replace the current page nor evict it.
+  if (pageKey(id) !== key) { delete S.out.pages[key]; return; }
   S.out.words[key] = r.words ?? "";
+  S.out.open[key] = !!r.open;
   S.out.pages[key] = r.html ?? { error: r.error };
   // Entries kept under an earlier state or note of the same job are superseded.
-  for (const k of Object.keys(S.out.pages)) if (k !== key && k.startsWith(`${id}|`)) { delete S.out.pages[k]; delete S.out.words[k]; }
+  for (const k of Object.keys(S.out.pages)) if (k !== key && k.startsWith(`${id}|`)) { delete S.out.pages[k]; delete S.out.words[k]; delete S.out.open[k]; }
   if (S.ask.watch) renderAsk();
   if (screen() === "outputs") render();
 }
@@ -527,10 +530,13 @@ async function outputAct(act) {
   } else {
     // One press starts one job: both actions stay disabled, with their feedback beside this output, until the answer comes back.
     o.sending.add(id);
+    const sent = act === "doc" ? "" : mine.text;
     mine.msg = "Sending...";
     render();
-    try { r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: act === "doc" ? "" : mine.text }); } finally { o.sending.delete(id); mine.msg = null; }
-    if (r?.ok) { mine.asking = false; mine.text = ""; mine.msg = act === "doc" ? "Saving it as a doc. The result will reach the Inbox." : "Asked. The answer will appear here."; }
+    try { r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: sent }); } finally { o.sending.delete(id); mine.msg = null; }
+    // Only the draft that was sent is cleared: text typed since, or a follow-up that was not sent at all (Save as a doc), stays.
+    if (r?.ok && act !== "doc" && mine.text === sent) { mine.asking = false; mine.text = ""; }
+    if (r?.ok) { mine.msg = act === "doc" ? "Saving it as a doc. The result will reach the Inbox." : "Asked. The answer will appear here."; }
   }
   if (r?.error) o.errors[id] = r.error;
   render();
