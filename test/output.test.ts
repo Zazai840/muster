@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
-import { answerRefusal, verifyAnswerBoundary, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
+import { answerProfile, answerRefusal, verifyAnswerBoundary, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { ownCodexHome, answerHomeIn, fixtureRepo } from "./helpers.ts";
@@ -785,6 +786,17 @@ test("the boundary is seen to refuse a write and allow the scratch folder, and a
   assert.equal(await verifyAnswerBoundary("darwin", "/nonexistent/sandbox-exec"), false);
   assert.equal(await verifyAnswerBoundary("darwin", undefined, () => "(version 1)(allow default)"), false, "a profile that refuses nothing");
   assert.equal(await verifyAnswerBoundary("darwin", undefined, () => "(version 1)(allow default)(deny file-write*)"), false, "a profile that refuses everything");
+  const files = (scratch: string) => answerProfile(scratch).split("(deny network-outbound")[0];
+  assert.equal(await verifyAnswerBoundary("darwin", undefined, files), false, "a profile that leaves local services reachable");
+  const dir = mkdtempSync(join(tmpdir(), "muster-fake-sandbox-"));
+  try {
+    // A sandbox program that fails every attempt without a kernel refusal is not evidence of a boundary.
+    const broken = join(dir, "sandbox-exec");
+    writeFileSync(broken, "#!/bin/sh\necho 'sh: oops' >&2\nexit 1\n", { mode: 0o755 });
+    assert.equal(await verifyAnswerBoundary("darwin", broken), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("Claude is admitted on the verified boundary with a key; Codex and Gemini stay refused", MAC, async () => {
@@ -793,6 +805,26 @@ test("Claude is admitted on the verified boundary with a key; Codex and Gemini s
   assert.equal(await answerRefusal("claude", none, none, probe), null);
   assert.match((await answerRefusal("codex", none, none, probe))!, /has not verified that Codex/);
   assert.match((await answerRefusal("gemini", none, none, probe))!, /cannot be kept read-only/);
+});
+
+test("an Answer's program cannot reach a service on this computer, though it asks to", MAC, async () => {
+  const server = createServer((c) => c.end()).listen(0, "127.0.0.1");
+  await new Promise((ok) => server.once("listening", ok));
+  const port = (server.address() as { port: number }).port;
+  const dir = mkdtempSync(join(tmpdir(), "muster-space-"));
+  try {
+    const seen: string[] = [];
+    const connect = `require("net").connect(${port},"127.0.0.1").on("connect",()=>process.exit(0)).on("error",(e)=>{console.error(e.code);process.exit(3)})`;
+    const query = async function* (a: { options: Record<string, any> }) {
+      seen.push(`connect: exit ${await sh(process.execPath, ["-e", connect], a.options)}`);
+      yield { type: "result", subtype: "success", result: seen.join("\n") };
+    };
+    const r = await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
+    assert.match(r.summary, /connect: exit 3/);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an Answer's program cannot write outside its scratch folder, though it asks to", MAC, async () => {

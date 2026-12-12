@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,38 +182,63 @@ const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /**
  * The kernel's own limit on an Answer's program and everything it starts (hooks, servers, shells): it may read, and may write only to the scratch folder and devices.
+ * It also cannot connect to this computer's own network or to local sockets, where a service of the person's (Muster's own included) could write for it; DNS keeps its socket.
  * It holds whatever policy or settings the program loads, because it is applied from outside it. Seatbelt wants real paths, so the folder is resolved first.
  */
-export const answerProfile = (scratch: string): string => `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath ${JSON.stringify(realpathSync(scratch))}) (subpath "/dev"))`;
+export const answerProfile = (scratch: string): string =>
+  `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath ${JSON.stringify(realpathSync(scratch))}) (subpath "/dev"))` +
+  `(deny network-outbound (remote ip "localhost:*"))(deny network-outbound (remote unix-socket))(allow network-outbound (literal "/private/var/run/mDNSResponder"))`;
 
-/** Runs a command under the profile; resolves with its exit code, or null when the sandbox program could not start. */
-const underProfile = (profile: string, argv: string[], exe = SANDBOX_EXEC): Promise<number | null> =>
-  new Promise((resolve) => execFile(exe, ["-p", profile, ...argv], (e) => resolve(e ? (typeof (e as { code?: unknown }).code === "number" ? (e as { code: number }).code : null) : 0)));
+/** Runs a command under the profile; resolves with its exit code and error output, or a null code when the sandbox program could not start or took too long. */
+const underProfile = (profile: string, argv: string[], exe = SANDBOX_EXEC): Promise<{ code: number | null; stderr: string }> =>
+  new Promise((resolve) =>
+    execFile(exe, ["-p", profile, ...argv], { timeout: 10_000 }, (e, _out, stderr) => {
+      const code = (e as { code?: unknown } | null)?.code;
+      resolve({ code: e ? (typeof code === "number" ? code : null) : 0, stderr: String(stderr) });
+    }),
+  );
+
+// A shell child of the probe program does each attempt, so the refusal is seen to reach a grandchild; the denied attempts must say the kernel refused, not just fail.
+const WRITE = `const{execFileSync:x}=require("child_process");x("/bin/sh",["-c",'echo x > "$1"',"sh",process.argv[1]],{stdio:["ignore","ignore","inherit"]})`;
+const CONNECT = `const c=require("net").connect(+process.argv[1],"127.0.0.1");c.on("connect",()=>process.exit(0));c.on("error",e=>{console.error(e.code);process.exit(3)})`;
 
 /**
- * Whether the boundary holds here, seen to hold: a write outside the scratch folder is refused (also from a child of a child) and a write inside it goes through, so a broken
- * profile cannot pass by refusing everything. Only macOS has a sandbox program Muster can apply from outside; every other platform is refused.
+ * Whether the boundary holds here, seen to hold on this check: a write outside the scratch folder and a connection to a local listener are each refused by the kernel (its
+ * permission-denied answer, not any failure), the same two attempts succeed or refuse as expected without the boundary, and a write inside the scratch folder goes through, so a
+ * broken profile or program cannot pass by failing everything. Only macOS has a sandbox program Muster can apply from outside; every other platform is refused.
  */
 export async function verifyAnswerBoundary(platform: NodeJS.Platform = process.platform, exe = SANDBOX_EXEC, profileOf: (scratch: string) => string = answerProfile): Promise<boolean> {
   if (platform !== "darwin" || !existsSync(exe)) return false;
   const root = mkdtempSync(join(tmpdir(), "muster-boundary-"));
+  const listener = createServer((c) => c.end());
   try {
     const scratch = join(root, "scratch"), outside = join(root, "outside");
     mkdirSync(scratch);
     mkdirSync(outside);
-    const profile = profileOf(scratch);
-    const inside = await underProfile(profile, ["/bin/sh", "-c", `echo x > ${JSON.stringify(join(scratch, "f"))}`], exe);
-    const denied = await underProfile(profile, ["/bin/sh", "-c", `/bin/sh -c 'echo x > ${join(outside, "f")}'`], exe);
-    return inside === 0 && denied !== null && denied !== 0 && !existsSync(join(outside, "f")) && existsSync(join(scratch, "f"));
+    await new Promise<void>((ok) => listener.listen(0, "127.0.0.1", ok));
+    const port = String((listener.address() as { port: number }).port);
+    const profile = profileOf(scratch), open = "(version 1)(allow default)";
+    const node = process.execPath;
+    const attempt = (p: string, code: string, arg: string) => underProfile(p, [node, "-e", code, arg], exe);
+    const free = await Promise.all([attempt(open, WRITE, join(outside, "free")), attempt(open, CONNECT, port)]);
+    if (free[0].code !== 0 || free[1].code !== 0 || !existsSync(join(outside, "free"))) return false;
+    rmSync(join(outside, "free"));
+    const inside = await attempt(profile, WRITE, join(scratch, "f"));
+    const write = await attempt(profile, WRITE, join(outside, "f"));
+    const connect = await attempt(profile, CONNECT, port);
+    return (
+      inside.code === 0 && existsSync(join(scratch, "f")) &&
+      write.code !== null && write.code !== 0 && /Operation not permitted/.test(write.stderr) && !existsSync(join(outside, "f")) &&
+      connect.code === 3 && connect.stderr.trim() === "EPERM"
+    );
   } finally {
+    listener.close();
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-/** Claude is the one setup with that boundary applied (see claudeAgent); Codex's sandbox is its own program's claim, and Gemini has none. */
-const enforced = async (agent: string): Promise<boolean> => agent === "claude" && (await boundary());
-let seen: Promise<boolean> | undefined;
-const boundary = () => (seen ??= verifyAnswerBoundary());
+/** Claude is the one setup with that boundary applied (see claudeAgent); Codex's sandbox is its own program's claim, and Gemini has none. It is seen to hold before each Answer, never remembered. */
+const enforced = async (agent: string): Promise<boolean> => agent === "claude" && (await verifyAnswerBoundary());
 
 /**
  * Why an agent cannot run an Answer job here, or null. An Answer runs only where its read-only boundary is verified before it starts; anything else is refused with a reason.
