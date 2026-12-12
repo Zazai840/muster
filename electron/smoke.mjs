@@ -25,28 +25,36 @@ const stop = async (p) => {
   if ((await Promise.race([gone, sleep(3000).then(() => "late")])) === "late") { p.kill("SIGKILL"); await Promise.race([gone, sleep(2000)]); }
 };
 let code = 1;
+// Set by the first way out; nothing is spawned after it, so an interruption during startup cannot leave a late child behind.
+let closing = false;
+const live = () => { if (closing) throw new Error("the launch check was stopped"); };
 async function run() {
   if (spawnSync("node", [join(root, "electron", "smoke-seed.ts")], { env, cwd: root, timeout: 30_000 }).status !== 0) throw new Error("the launch check could not prepare its output");
   // MUSTER_SMOKE_SERVICE points a test at a stand-in program; the check then proves what it does when the service never becomes ready.
   const service = process.env.MUSTER_SMOKE_SERVICE ? [process.env.MUSTER_SMOKE_SERVICE] : [join(root, "bin", "muster"), "serve", "--repo", process.cwd()];
-  const svc = spawn("node", service, { env, stdio: "ignore", windowsHide: true });
+  live();
+  const svc = spawn(process.env.MUSTER_SMOKE_NODE || "node", service, { env, stdio: "ignore", windowsHide: true });
   procs.push(svc);
-  let exited = false;
+  let exited = false, failed = null;
   svc.once("exit", () => (exited = true));
+  svc.once("error", (e) => { exited = true; failed = e; });
   const wait = Number(process.env.MUSTER_SMOKE_READY_MS) || 10_000;
   for (let t = 0; !existsSync(join(home, "serve.json")); t += 100) {
-    if (exited) throw new Error("muster serve stopped before it was ready; is node 24 or newer on the PATH?");
+    live();
+    if (exited) throw new Error(failed ? `muster serve could not start (${failed.code ?? failed.message}); is node 24 or newer on the PATH?` : "muster serve stopped before it was ready; is node 24 or newer on the PATH?");
     if (t >= wait) throw new Error("muster serve did not become ready in time");
     await sleep(100);
   }
   const electron = (await import("electron")).default;
+  live();
   const win = spawn(electron, [root, "--smoke", ...process.argv.slice(2)], { stdio: "inherit", env });
   procs.push(win);
   const timer = setTimeout(() => win.kill("SIGKILL"), 120_000);
-  code = await new Promise((ok) => { win.on("exit", (c) => ok(c ?? 1)); win.on("error", () => ok(1)); });
+  code = await new Promise((ok) => { win.on("exit", (c) => ok(c ?? 1)); win.on("error", (e) => { console.error(`the window could not start (${e.code ?? e.message})`); ok(1); }); });
   clearTimeout(timer);
 }
 const done = async (c) => {
+  closing = true;
   for (const p of procs.reverse()) await stop(p);
   // Electron's helper processes may still be writing their profile for a moment after it exits.
   await sleep(1000);

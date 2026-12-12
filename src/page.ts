@@ -70,7 +70,11 @@ function rulesOf(html: string): Rules | null {
         chunk = i + 1;
       } else if (c === 125) {
         const o = open.pop();
-        if (o && (o.geo || GEOMETRY.test(css.slice(chunk, i)))) name(o.sel);
+        if (o && (o.geo || GEOMETRY.test(css.slice(chunk, i)))) {
+          name(o.sel);
+          // A nested rule written with `&` can target the enclosing shape itself, so its geometry may size that shape too.
+          if (o.sel.includes("&") && open.length) open[open.length - 1].geo = true;
+        }
         chunk = i + 1;
       }
     }
@@ -182,9 +186,15 @@ export function plainText(html: string, labelsOnly = false): string {
  * Anything it cannot know (a stylesheet may still hide words) is why the window always keeps the answer's words readable beside the frame.
  */
 export function drawsSomething(html: string): boolean {
+  return drawing(html).some;
+}
+
+/** Both drawing verdicts from one pass over the page: `some` is drawsSomething, `surely` is drawsSurely. */
+export function drawing(html: string): { some: boolean; surely: boolean } {
   // Never the page's own stylesheet: whether a rule wins the cascade is the browser's to say, so a page is never dropped on that guess.
   const r = walk(html, false);
-  return r.shapes > 0 || r.maybe > 0 || decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
+  const words = decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
+  return { some: r.shapes > 0 || r.maybe > 0 || words, surely: r.shapes > 0 || words };
 }
 
 /** Splits an agent's message into its words and its page. A block that is too big or draws nothing is not a page: its words stay in the text. */
@@ -201,6 +211,5 @@ export function splitOutput(message: string): { text: string; page: string | nul
 
 /** Whether the server can say the page paints: words, or a shape its own attributes size. A shape sized only by a class, id or style may paint nothing, so such a page's words are shown open beside it. */
 export function drawsSurely(html: string): boolean {
-  const r = walk(html, false);
-  return r.shapes > 0 || decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
+  return drawing(html).surely;
 }

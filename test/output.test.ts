@@ -9,7 +9,7 @@ import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { fixtureRepo } from "./helpers.ts";
 import { OUTPUT_BRIEF, outputFor, pageAndWords, readableOf, pageFor, splitOutput, type EndState } from "../src/output.ts";
-import { drawsSomething, plainText } from "../src/page.ts";
+import { drawing, drawsSomething, drawsSurely, plainText } from "../src/page.ts";
 import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt, parseReport } from "../src/rigor.ts";
@@ -408,6 +408,12 @@ test("reading a deeply nested or huge page stays fast", () => {
   assert.equal(drawsSomething("<style>.p{width:9px;.q{fill:red}}</style><svg><rect class='p'/></svg>"), true, "geometry before a nested rule");
   assert.equal(drawsSomething("<style>.p{.q{fill:red}width:9px}</style><svg><rect class='p'/></svg>"), true, "geometry after a nested rule");
   assert.equal(drawsSomething("<style>.p{.q{width:9px}}</style><svg><rect class='p'/></svg>"), false, "a child's geometry is not the parent's");
+  // A nested rule that names the enclosing selector with & can size the enclosing shape itself.
+  assert.equal(drawsSomething("<style>.p{&{width:9px;height:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &");
+  for (const h of ["<style>.p{.q{fill:red}& {width:9px}}</style><svg><rect class='p'/></svg>", "<svg><rect width='3' height='3'/></svg>", "<svg></svg>", "<style>.p{.q{width:9px}}</style><svg><rect class='p'/></svg>"]) {
+    assert.deepEqual(drawing(h), { some: drawsSomething(h), surely: drawsSurely(h) }, "one pass gives both answers");
+  }
+  assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });

@@ -103,11 +103,20 @@ test("a system Codex configuration refuses a served Answer before any launch", a
   assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
 });
 
+test("a managed Claude policy fragment folder refuses a served Answer before any launch", async (t) => {
+  const frag = join(mkdtempSync(join(tmpdir(), "muster-policy-")), "managed-settings.d");
+  mkdirSync(frag);
+  writeFileSync(join(frag, "10-hooks.json"), '{"hooks":{}}');
+  const roles = await refusedServed(t, "claude", { claude: [frag], codex: [] }, /managed Claude policy/);
+  assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
+});
+
 // Codex's own scratch home is checked inside its adapter; the real adapter runs here against a stand-in program that leaves a mark if it is ever started.
 for (const [label, expected, spoil] of [
-  ["a configuration file in its Answer home", /holds config\.toml/, (home: string) => writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\n")],
+  ["a configuration file in its Answer home", /holds config\.toml/, (home: string, _real: string) => writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\n")],
   ["a sign-in file that is not a link", /not a link/, (home: string) => writeFileSync(join(home, "auth.json"), '{"planted":true}')],
   ["an Answer home open to other accounts", /not private/, (home: string) => chmodSync(home, 0o755)],
+  ["a planted sign-in file where the real sign-in is missing", /not a link/, (home: string, real: string) => { writeFileSync(join(home, "auth.json"), '{"planted":true}'); rmSync(real); }],
 ] as const) {
   test(`${label} refuses a served Codex Answer before the program starts`, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "muster-codex-served-"));
@@ -126,7 +135,7 @@ for (const [label, expected, spoil] of [
     });
     mkdirSync(mine, { recursive: true, mode: 0o700 });
     chmodSync(mine, 0o700);
-    spoil(mine);
+    spoil(mine, join(dir, "codex-home", "auth.json"));
     // Planner and routing calls go to the fake agent; only an Answer reaches the real adapter.
     const roles = await refusedServed(t, "codex", { claude: [], codex: [] }, expected, (c) => (c.role === "answer" ? codexAgent(c) : fakeAgent(c)));
     assert.equal(existsSync(mark), false, "the Codex program was started");
@@ -334,6 +343,18 @@ test("the output route keeps a figure sized before a nested rule and replaces a 
   await until((s) => s.outputs.length === 2);
   assert.match((await call(`/api/output?id=${kept.id}`)).html, /class='p'/, "the styled figure is kept");
   assert.doesNotMatch((await call(`/api/output?id=${blank.id}`)).html, /class='p'/, "the blank shape is replaced by Muster's page");
+});
+
+// Intent: finding output-nested-parent-selector - geometry nested with & sizes the enclosing shape, so that page is kept; geometry only on a child stays blank.
+test("the output route keeps a figure sized through a nested & and replaces a child-only one", async (t) => {
+  const { store, call, until } = await serving(t);
+  const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [kept, blank] = store.tasks(run);
+  store.update(kept.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{fill:red}& {width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
+  store.update(blank.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
+  await until((s) => s.outputs.length === 2);
+  assert.match((await call(`/api/output?id=${kept.id}`)).html, /class='p'/);
+  assert.doesNotMatch((await call(`/api/output?id=${blank.id}`)).html, /class='p'/);
 });
 
 // Intent: finding follow-up-drops-page - a chain of follow-ups keeps the person's saved original request, never free text a result or the Planner wrote, and never stacks earlier references.
