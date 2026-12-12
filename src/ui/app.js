@@ -27,7 +27,10 @@ const dur = (ms) => {
 function applyTheme() {
   const t = S.data?.settings.theme ?? "system";
   const light = t === "light" || (t === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+  const was = document.documentElement.dataset.theme;
   document.documentElement.dataset.theme = light ? "light" : "dark";
+  // Output frames are drawn in the window's palette, so a change of Appearance draws them again.
+  if (was && was !== document.documentElement.dataset.theme && S.data) render();
 }
 matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
 
@@ -391,11 +394,17 @@ main.addEventListener("input", (e) => { if (e.target.id === "pnote") { S.pp.text
 const when = (ms) => new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
 const outId = () => Number(location.hash.split("/")[1]) || null;
 
-// A page is agent-written HTML, so it is drawn in a sealed frame: no scripts, no network, no reach into Muster. It always sits on the dark palette the agent is told to use.
-const FRAME_CSS = `:root{color-scheme:dark}body{margin:0;padding:16px;background:#1C1C1E;color:#fff;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI",system-ui,sans-serif}
-h1{font-size:17px;font-weight:600;margin:0 0 12px}h2{font-size:13px;font-weight:600;color:#AEAEB2;margin:12px 0 0}p{margin:8px 0}figure{margin:12px 0;padding:12px;background:#2C2C2E;border-radius:6px}svg{max-width:100%;height:auto}
-svg.track text{fill:#fff;font-size:13px}.node{fill:#2C2C2E;stroke:rgba(255,255,255,.14)}.node.ok{fill:rgba(48,209,88,.18);stroke:#30D158}.node.bad{fill:rgba(255,105,97,.18);stroke:#FF6961}.node.warn{fill:rgba(255,214,10,.18);stroke:#FFD60A}.edge{stroke:#AEAEB2;stroke-width:2;fill:none}
-.stats{display:flex;gap:12px;flex-wrap:wrap}.stat{padding:8px 16px;background:#2C2C2E;border-radius:6px}.stat b{display:block;font-size:17px}.stat span{color:#AEAEB2}`;
+// A page is agent-written HTML, so it is drawn in a sealed frame: no scripts, no network, no reach into Muster. It follows the window's Appearance (design/answers.md):
+// the frame defines the palette as custom properties (the same names the agent is told to use) and Muster's own page is drawn from them.
+const PALETTE = {
+  dark: "--page:#1C1C1E;--panel:#2C2C2E;--text:#FFFFFF;--muted:#AEAEB2;--good:#30D158;--caution:#FFD60A;--bad:#FF6961;--edge:rgba(255,255,255,.14);--good-fill:rgba(48,209,88,.18);--caution-fill:rgba(255,214,10,.18);--bad-fill:rgba(255,105,97,.18)",
+  light: "--page:#E5E5EA;--panel:#F7F7FA;--text:#1C1C1E;--muted:#636366;--good:#1E7B34;--caution:#A05A00;--bad:#C4001A;--edge:rgba(0,0,0,.14);--good-fill:rgba(30,123,52,.14);--caution-fill:rgba(160,90,0,.14);--bad-fill:rgba(196,0,26,.12)",
+};
+const frameCss = (light) => `:root{${PALETTE[light ? "light" : "dark"]};color-scheme:${light ? "light" : "dark"}}body{margin:0;padding:16px;background:var(--page);color:var(--text);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+h1{font-size:17px;font-weight:600;margin:0 0 12px}h2{font-size:13px;font-weight:600;color:var(--muted);margin:12px 0 0}p{margin:8px 0}figure{margin:12px 0;padding:12px;background:var(--panel);border-radius:6px}svg{max-width:100%;height:auto}
+svg.track text{fill:var(--text);font-size:13px}.node{fill:var(--panel);stroke:var(--edge)}.node.ok{fill:var(--good-fill);stroke:var(--good)}.node.bad{fill:var(--bad-fill);stroke:var(--bad)}.node.warn{fill:var(--caution-fill);stroke:var(--caution)}.edge{stroke:var(--muted);stroke-width:2;fill:none}
+.stats{display:flex;gap:12px;flex-wrap:wrap}.stat{padding:8px 16px;background:var(--panel);border-radius:6px}.stat b{display:block;font-size:17px}.stat span{color:var(--muted)}`;
+const isLight = () => document.documentElement.dataset.theme === "light";
 // sandbox="" keeps scripts and top navigation out, but a link could still send the frame itself to a web page. So the page is cleaned before it is drawn:
 // nothing that loads, submits or navigates survives, and the frame's policy forbids it a second time.
 // A template holds markup the parser does not walk, which would come alive when the page is parsed again as a frame document, so it goes too.
@@ -422,16 +431,16 @@ function sanitize(html) {
 // Cleaning and escaping a page walks all of it, and so does escaping its words, so the finished display (frame markup and the readable words) is prepared once per job and
 // per current page key, and reused by both frames. A job's entry is replaced when its key changes and dropped when the job is no longer listed.
 const docs = new Map();
-const frameDocOf = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
+const frameDocOf = (html, light) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${frameCss(light)}</style>${sanitize(html)}`;
 // A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
 const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
 function shownDoc(id, page) {
-  const key = pageKey(id), kept = docs.get(id);
-  if (kept && kept.key === key && kept.page === page) return kept;
+  const key = pageKey(id), kept = docs.get(id), light = isLight();
+  if (kept && kept.key === key && kept.page === page && kept.light === light) return kept;
   const w = S.out.words[key];
   // The cleaned page may draw less than it says (a stylesheet can hide words), so the words stay readable under it, open when the page carries a stylesheet.
   const alt = w ? `<details class="words"${S.out.open[key] ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
-  const entry = { key, page, markup: esc(frameDocOf(page)), alt };
+  const entry = { key, page, light, markup: esc(frameDocOf(page, light)), alt };
   docs.set(id, entry);
   const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
   for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);

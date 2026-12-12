@@ -1,5 +1,5 @@
 import { Store, type Run, type Task } from "./db.ts";
-import { AGENTS, AgentError, answerRefusal, type Agent, type AgentResult } from "./agents.ts";
+import { AGENTS, AgentError, answerRefusal, type Agent, type AgentResult, type Probe } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { sharedProvider, deleteBranch, fileAtCommit, git, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildAnswerPrompt, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
@@ -27,7 +27,7 @@ export interface FleetOptions {
   repo: string;
   projects?: ProjectMap;
   /** Where managed Claude and system Codex policy is looked for; tests point it at disposable files. */
-  policy?: { claude?: readonly string[]; codex?: readonly string[] };
+  policy?: { claude?: readonly string[]; codex?: readonly string[]; probe?: Probe };
 }
 
 /** Most code-agent attempts per task to reach the held-out bar. */
@@ -148,7 +148,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
 
       if (t.kind === "answer") {
         // Fail closed: an agent that cannot be held to read-only never starts an Answer.
-        const refusal = answerRefusal(run.agent, o.policy?.claude, o.policy?.codex);
+        const refusal = await answerRefusal(run.agent, o.policy?.claude, o.policy?.codex, o.policy?.probe);
         if (refusal) throw new Error(refusal);
         // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
         space = await provider.create(t.id, base, "-answer");

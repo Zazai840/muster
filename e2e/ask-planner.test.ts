@@ -92,6 +92,40 @@ test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   assert.deepEqual(await violations(page), []);
 });
 
+// Intent: the captain's choice "Match output pages to Appearance" - an agent's page that uses the palette variables, and Muster's own page, are drawn dark in a dark window, light in a light one, and follow a change of Appearance without a reload.
+test("output pages follow the window's Appearance", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", ["agent", "own"].map((goal) => ({ goal: `show ${goal}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [agent, own] = store.tasks(run);
+  store.update(agent.id, { status: "done", finished_at: 20, result: "Ask feeds Plan.", output: "<h1>Flow</h1><svg width='120' height='40'><rect id='r' width='100' height='30' style='fill:var(--panel)'/></svg>" });
+  store.update(own.id, { status: "done", finished_at: 10, result: "Plain words.", output: null });
+  const page = await open(s.url, { scheme: "dark", hash: "#outputs" });
+  const paint = async (name: string) => {
+    await page.getByRole("option", { name: new RegExp(name) }).click();
+    await page.locator("#o-frame iframe").waitFor();
+    const f = page.frameLocator("#o-frame iframe");
+    await f.locator("body").waitFor();
+    return f.locator("body").evaluate((b) => ({ bg: getComputedStyle(b).backgroundColor, text: getComputedStyle(b).color, panel: (b.querySelector("#r") ?? b.querySelector("figure"))?.getAttribute("id") === "r" ? getComputedStyle(b.querySelector("#r")!).fill : getComputedStyle(b.querySelector("figure")!).backgroundColor }));
+  };
+  const until = async (name: string, want: Record<string, string>) => {
+    let got: Record<string, string> = {};
+    for (let i = 0; i < 50; i++) { got = await paint(name); if (Object.entries(want).every(([k, v]) => got[k] === v)) return; await new Promise((ok) => setTimeout(ok, 100)); }
+    assert.deepEqual(got, want, name);
+  };
+  const dark = { bg: "rgb(28, 28, 30)", text: "rgb(255, 255, 255)", panel: "rgb(44, 44, 46)" };
+  const light = { bg: "rgb(229, 229, 234)", text: "rgb(28, 28, 30)", panel: "rgb(247, 247, 250)" };
+  await until("show agent", dark);
+  await shot(page, "output-agent-dark");
+  await until("show own", dark);
+  await page.emulateMedia({ colorScheme: "light" });
+  await until("show own", light);
+  await shot(page, "output-own-light");
+  await until("show agent", light);
+  await shot(page, "output-agent-light");
+  store.close();
+});
+
 // Intent: DESIGN.md - light mode and the narrow window pass the same accessibility audit on Outputs, with the buttons in view.
 test("Outputs passes the accessibility audit in light mode at 880 px", async (t) => {
   const s = await served(t);

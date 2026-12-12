@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
+import type { SpawnOptions, resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import { killGroup } from "./proc.ts";
 
 /** `route`, `plan`, `propose` and `revise` are single model calls that read and answer; `answer` reads the project in a read-only space. None changes files. */
@@ -94,7 +93,7 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
     if (goal.includes("UNRELATED")) return { summary: `<muster-output><style>#other{fill:red}</style><svg role="img" aria-label="An empty figure"><rect class="nothing"/></svg></muster-output>\nThe answer is written here, outside the drawing.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     // STYLED draws a figure whose size comes from the page's own stylesheet, selected by id, with words outside the page.
     if (goal.includes("STYLED")) return { summary: `<muster-output><style>#box{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect id="box"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
-    const page = `<muster-output><h1>How Muster works</h1><svg viewBox="0 0 280 44" width="100%" role="img" aria-label="Ask, then plan, then the team works in spaces, then an output"><rect x="2" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="31" y="26" text-anchor="middle" fill="#fff">Ask</text><path d="M62 22h14" stroke="#30D158"/><rect x="78" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="107" y="26" text-anchor="middle" fill="#fff">Plan</text><path d="M138 22h14" stroke="#30D158"/><rect x="154" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="183" y="26" text-anchor="middle" fill="#fff">Work</text><path d="M214 22h14" stroke="#30D158"/><rect x="220" y="6" width="58" height="32" rx="6" fill="#30D158"/><text x="249" y="26" text-anchor="middle" fill="#1C1C1E">Output</text></svg><p>You ask. The Planner splits it into jobs. The team works on them in spaces. Every job ends in one output you can read here.</p></muster-output>`;
+    const page = `<muster-output><h1>How Muster works</h1><svg viewBox="0 0 280 44" width="100%" role="img" aria-label="Ask, then plan, then the team works in spaces, then an output"><rect x="2" y="6" width="58" height="32" rx="6" style="fill:var(--panel)"/><text x="31" y="26" text-anchor="middle" style="fill:var(--text)">Ask</text><path d="M62 22h14" style="stroke:var(--good)"/><rect x="78" y="6" width="58" height="32" rx="6" style="fill:var(--panel)"/><text x="107" y="26" text-anchor="middle" style="fill:var(--text)">Plan</text><path d="M138 22h14" style="stroke:var(--good)"/><rect x="154" y="6" width="58" height="32" rx="6" style="fill:var(--panel)"/><text x="183" y="26" text-anchor="middle" style="fill:var(--text)">Work</text><path d="M214 22h14" style="stroke:var(--good)"/><rect x="220" y="6" width="58" height="32" rx="6" style="fill:var(--good)"/><text x="249" y="26" text-anchor="middle" style="fill:var(--page)">Output</text></svg><p>You ask. The Planner splits it into jobs. The team works on them in spaces. Every job ends in one output you can read here.</p></muster-output>`;
     return { summary: goal.includes("PAGEONLY") ? page : `${page}\nAnswer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
   }
   // Splits the brief at semicolons, so a test names its jobs; a job opening "propose" or a question word is labelled as the Planner would label it.
@@ -163,15 +162,36 @@ const present = (f: string): boolean => {
   }
 };
 
+/** What the refusal reads besides the managed files; tests give disposable ones. */
+export interface Probe { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; resolve?: typeof resolveSettings }
+
 /**
- * Why an agent cannot run an Answer job here, or null. Neither Claude nor Codex can be told to ignore an administrator's policy, and that policy may add hooks,
- * servers or sandbox changes, so any managed file refuses the run rather than being read for what it holds. Gemini has no read-only mode.
- * A policy a service delivers over the network leaves no file to find; Muster cannot see it, and the README says so.
+ * Why an agent cannot run an Answer job here, or null. An Answer runs only where its read-only boundary can be established before it starts; anything else is refused with a reason.
+ * - Claude: the SDK resolves the policy this computer applies (managed files, plist, registry, the cached service policy) and none may exist, and the sign-in must be an API key,
+ *   since an account sign-in can receive policy from a service that leaves nothing to read here.
+ * - Codex: a read-only sandbox the OS enforces (not on Windows), no system configuration, and an API key in CODEX_API_KEY: a saved sign-in is renewed under a lock
+ *   that the person's own Codex session does not share with Muster, so only a key, which is never renewed, is coordinated.
+ * - Gemini has no read-only mode.
  */
-export function answerRefusal(agent: string, claude: readonly string[] = MANAGED_CLAUDE, codex: readonly string[] = SYSTEM_CODEX): string | null {
+export async function answerRefusal(agent: string, claude: readonly string[] = MANAGED_CLAUDE, codex: readonly string[] = SYSTEM_CODEX, probe: Probe = {}): Promise<string | null> {
+  const env = probe.env ?? process.env, platform = probe.platform ?? process.platform;
   if (!READ_ONLY_AGENTS.includes(agent)) return `${agent} cannot be kept read-only yet, so it does not run Answer jobs. Use Claude or Codex for this team.`;
-  if (agent === "claude" && claude.some(present)) return "A managed Claude policy on this computer can add hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
-  if (agent === "codex" && codex.some(present)) return "A system Codex configuration on this computer can change the sandbox or add servers that Muster cannot switch off, so Codex does not run Answer jobs here.";
+  if (agent === "claude") {
+    if (claude.some(present)) return "A managed Claude policy on this computer can add hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
+    if (!env.ANTHROPIC_API_KEY) return "Claude runs Answer jobs only with an API key in ANTHROPIC_API_KEY. A signed-in account can receive policy from a service that Muster cannot see, so Claude does not run Answer jobs here.";
+    try {
+      const r = await (probe.resolve ?? (await import("@anthropic-ai/claude-agent-sdk")).resolveSettings)({ cwd: tmpdir(), settingSources: [] });
+      if (r.machinePolicy?.didNotLoad !== false) return "Muster could not read the Claude policy on this computer, so Claude does not run Answer jobs here.";
+      if (r.sources.some((x) => x.source === "managed")) return "A managed Claude policy applies on this computer and can add hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
+    } catch {
+      return "Muster could not read the Claude policy on this computer, so Claude does not run Answer jobs here.";
+    }
+  }
+  if (agent === "codex") {
+    if (codex.some(present)) return "A system Codex configuration on this computer can change the sandbox or add servers that Muster cannot switch off, so Codex does not run Answer jobs here.";
+    if (platform === "win32") return "Codex's read-only sandbox is not verified on Windows, so Codex does not run Answer jobs here.";
+    if (!env.CODEX_API_KEY) return "Codex runs Answer jobs only with an API key in CODEX_API_KEY. A saved sign-in is renewed under a lock your own Codex session does not share with Muster, so Codex does not run Answer jobs here.";
+  }
   return null;
 }
 
@@ -307,17 +327,14 @@ const codexRun = (ctx: AgentCtx, env?: NodeJS.ProcessEnv) =>
 const CODEX_CONFIG = ["config.toml", "config.json", "config.yaml", "config.yml", "managed_config.toml", "requirements.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md", "prompts", "skills", "rules", "mcp"];
 
 /**
- * An Answer runs with a scratch Codex home holding only a link to the sign-in, so no configured server, profile or hook is there to reach outside the read-only sandbox.
- * The link, not a copy: no password-equivalent file is written, and a refreshed token lands in the real file. The home is private to this account and to this sign-in
- * file, shared by its Answers so Codex's own refresh lock (kept under its home) covers them together; it does not cover the person's own Codex session, which uses another home.
- * A home that is not ours, is open to others, or holds configuration is refused rather than used.
+ * An Answer runs with a scratch Codex home that holds nothing, so no configured server, profile or hook is there to reach outside the read-only sandbox, and no sign-in:
+ * the key comes in the environment (CODEX_API_KEY), which answerRefusal requires before an Answer starts. A home that is not ours, is open to others, or holds
+ * configuration or a sign-in file is refused rather than used; a link left by an earlier build is removed.
  */
-export const codexAnswerHome = (auth = codexAuthFile()) => join(tmpdir(), `muster-codex-answer-${process.getuid?.() ?? "u"}-${createHash("sha256").update(auth).digest("hex").slice(0, 12)}`);
-const codexAuthFile = () => join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
+export const codexAnswerHome = () => join(tmpdir(), `muster-codex-answer-${process.getuid?.() ?? "u"}`);
 export const codexAgent: Agent = async (ctx) => {
   if (ctx.role !== "answer") return codexRun(ctx);
-  const auth = codexAuthFile();
-  const home = codexAnswerHome(auth);
+  const home = codexAnswerHome();
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const st = lstatSync(home);
   if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) throw new AgentError("The folder Muster keeps for Codex Answers is not private to this account, so Codex does not run Answer jobs here.");
@@ -326,13 +343,8 @@ export const codexAgent: Agent = async (ctx) => {
   const link = join(home, "auth.json");
   let found: ReturnType<typeof lstatSync> | null = null;
   try { found = lstatSync(link); } catch {}
-  // Only a link may sit here: a regular file is a credential Muster did not put there and cannot vouch for.
-  if (found && !found.isSymbolicLink()) throw new AgentError("The folder Muster keeps for Codex Answers holds a sign-in file that is not a link to the real one, so Codex does not run Answer jobs here.");
-  const current = found ? readlinkSync(link) : null;
-  if (current !== (existsSync(auth) ? auth : null)) {
-    rmSync(link, { force: true });
-    if (existsSync(auth)) symlinkSync(auth, link);
-  }
+  if (found && !found.isSymbolicLink()) throw new AgentError("The folder Muster keeps for Codex Answers holds a sign-in file Muster did not put there, so Codex does not run Answer jobs here.");
+  if (found) rmSync(link, { force: true });
   return codexRun(ctx, { CODEX_HOME: home });
 };
 

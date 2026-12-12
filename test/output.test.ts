@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
@@ -530,54 +530,63 @@ test("the readable text of a page drops hidden words and keeps figure meaning", 
   for (const k of ["Plan feeds Work", "Ask then Plan", "Output", "Seen"]) assert.ok(t.includes(k), k);
 });
 
-// Intent: finding answer-space-not-read-only - any managed Claude file or fragment, or any system Codex file, refuses an Answer; Gemini always refuses; a clean machine runs.
-test("an Answer is refused where its read-only boundary cannot be enforced", () => {
+// Intent: the captain's choice "release sooner with verified setups only" - an Answer starts only where its read-only boundary is established first: Claude with an API key and no managed policy the SDK can resolve, Codex with an API key, no system file and a platform whose sandbox is enforced; anything else is refused with a reason.
+test("an Answer is refused where its read-only boundary cannot be established", async () => {
   const dir = mkdtempSync(join(tmpdir(), "muster-policy-"));
   const write = (name: string, body: string) => (writeFileSync(join(dir, name), body), join(dir, name));
   const none = [join(dir, "none.json")];
-  assert.equal(answerRefusal("claude", none, none), null);
-  assert.equal(answerRefusal("codex", none, none), null);
-  assert.match(answerRefusal("claude", [write("ok.json", '{"model":"x"}')], none)!, /managed Claude policy/);
+  const clean = async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false as const } });
+  const keyed = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, platform: "linux" as const, resolve: clean as any };
+  assert.equal(await answerRefusal("claude", none, none, keyed), null);
+  assert.equal(await answerRefusal("codex", none, none, keyed), null);
+  assert.equal(await answerRefusal("fake", none, none, { env: {} }), null, "the test agent is not an adapter");
+  assert.match((await answerRefusal("claude", [write("ok.json", '{"model":"x"}')], none, keyed))!, /managed Claude policy/);
   const frag = join(dir, "managed-settings.d");
   mkdirSync(frag);
-  assert.equal(answerRefusal("claude", [frag], none), null, "an empty fragment folder holds no policy");
+  assert.equal(await answerRefusal("claude", [frag], none, keyed), null, "an empty fragment folder holds no policy");
   writeFileSync(join(frag, "10-hooks.json"), '{"hooks":{}}');
-  assert.match(answerRefusal("claude", [frag], none)!, /managed Claude policy/);
-  assert.match(answerRefusal("codex", none, [write("config.toml", "[mcp_servers.x]")])!, /system Codex configuration/);
-  assert.equal(answerRefusal("codex", [write("c.json", "{}")], none), null, "Claude policy does not stop Codex");
-  assert.match(answerRefusal("gemini")!, /cannot be kept read-only/);
+  assert.match((await answerRefusal("claude", [frag], none, keyed))!, /managed Claude policy/);
+  // Policy the SDK resolves from the plist, the registry or the service's cache leaves no file here to find.
+  const managed = async () => ({ effective: {}, provenance: {}, sources: [{ source: "managed", settings: {}, policyOrigin: "remote" }], machinePolicy: { didNotLoad: false as const } });
+  assert.match((await answerRefusal("claude", none, none, { ...keyed, resolve: managed as any }))!, /managed Claude policy applies/);
+  const unread = async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: ["registry"] as ("registry")[] } });
+  assert.match((await answerRefusal("claude", none, none, { ...keyed, resolve: unread as any }))!, /could not read the Claude policy/);
+  assert.match((await answerRefusal("claude", none, none, { ...keyed, resolve: (async () => { throw new Error("x"); }) as any }))!, /could not read the Claude policy/);
+  assert.match((await answerRefusal("claude", none, none, { ...keyed, env: {} }))!, /ANTHROPIC_API_KEY/, "an account sign-in can receive service policy");
+  assert.match((await answerRefusal("codex", none, [write("config.toml", "[mcp_servers.x]")], keyed))!, /system Codex configuration/);
+  assert.match((await answerRefusal("codex", none, none, { ...keyed, env: {} }))!, /CODEX_API_KEY/, "a saved sign-in is renewed under a lock Muster does not share");
+  assert.match((await answerRefusal("codex", none, none, { ...keyed, platform: "win32" }))!, /not verified on Windows/);
+  assert.equal(await answerRefusal("codex", [write("c.json", "{}")], none, keyed), null, "Claude policy does not stop Codex");
+  assert.match((await answerRefusal("gemini"))!, /cannot be kept read-only/);
 });
 
-// Intent: finding answer-space-not-read-only - a Codex Answer runs with a scratch home that holds the sign-in and no config; other roles keep the person's own home.
-test("a Codex Answer gets a scratch home with only the sign-in", async () => {
+// Intent: the captain's choice on Codex sign-ins - a Codex Answer runs with a scratch home that holds no sign-in and no config (the key comes in the environment); other roles keep the person's own home.
+test("a Codex Answer gets an empty scratch home and the key from the environment", async () => {
   const home = mkdtempSync(join(tmpdir(), "muster-codexhome-"));
   writeFileSync(join(home, "auth.json"), "{}");
   writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\ncommand='x'\n");
   const bin = join(mkdtempSync(join(tmpdir(), "muster-bin-")), "codex");
-  writeFileSync(bin, `#!/bin/sh\nfiles=$(ls "$CODEX_HOME" | tr '\\n' ' ')\n[ -L "$CODEX_HOME/auth.json" ] && kind=link\necho "$CODEX_HOME" > "$SEEN"\nprintf '{"item":{"type":"agent_message","text":"home: %s%s"}}\\n' "$files" "$kind"\n`, { mode: 0o755 });
-  const save = [process.env.MUSTER_CODEX_BIN, process.env.CODEX_HOME];
+  writeFileSync(bin, `#!/bin/sh\nfiles=$(ls "$CODEX_HOME" | tr '\\n' ' ')\necho "$CODEX_HOME" > "$SEEN"\nprintf '{"item":{"type":"agent_message","text":"home: [%s] key=%s"}}\\n' "$files" "$CODEX_API_KEY"\n`, { mode: 0o755 });
+  const save = [process.env.MUSTER_CODEX_BIN, process.env.CODEX_HOME, process.env.CODEX_API_KEY];
   process.env.MUSTER_CODEX_BIN = bin;
   process.env.CODEX_HOME = home;
+  process.env.CODEX_API_KEY = "stand-in";
   const seen = join(home, "seen.txt");
   process.env.SEEN = seen;
   try {
     const ctx = { goal: "g", cwd: tmpdir(), signal: new AbortController().signal, isolated: true, onPid: () => {} };
-    assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: auth.json link");
+    assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: [] key=stand-in", "no file of the person's home, sign-in included, is in the Answer's");
     assert.equal(readFileSync(seen, "utf8").trim(), codexAnswerHome());
-    assert.equal(readFileSync(join(codexAnswerHome(), "auth.json"), "utf8"), "{}", "the link reads the real sign-in file; no copy of it exists");
-    assert.equal(lstatSync(join(codexAnswerHome(), "auth.json")).isSymbolicLink(), true);
     assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
-    // A leftover configuration file, or a home open to other accounts, is refused before Codex starts.
     const mine = codexAnswerHome();
+    // A link an earlier build left is removed; a configuration file, a regular sign-in file or a home open to other accounts is refused before Codex starts.
+    symlinkSync(join(home, "auth.json"), join(mine, "auth.json"));
+    assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: [] key=stand-in");
     writeFileSync(join(mine, "config.toml"), "[mcp_servers.x]\n");
     await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /holds config\.toml/);
     rmSync(join(mine, "config.toml"));
-    // A regular file where the link belongs is a credential Muster did not place, whether or not the real sign-in exists.
-    rmSync(join(mine, "auth.json"));
     writeFileSync(join(mine, "auth.json"), '{"planted":true}');
-    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not a link/);
-    rmSync(join(home, "auth.json"));
-    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not a link/);
+    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /sign-in file Muster did not put/);
     assert.equal(readFileSync(join(mine, "auth.json"), "utf8"), '{"planted":true}', "the unexpected file is left for the person to see, not overwritten or used");
     rmSync(join(mine, "auth.json"));
     chmodSync(mine, 0o755);
@@ -585,6 +594,6 @@ test("a Codex Answer gets a scratch home with only the sign-in", async () => {
   } finally {
     rmSync(codexAnswerHome(), { recursive: true, force: true });
     delete process.env.SEEN;
-    for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]], ["CODEX_API_KEY", save[2]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
 });

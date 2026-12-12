@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { codexAgent, codexAnswerHome, fakeAgent } from "../src/agents.ts";
-import { startServe } from "../src/serve.ts";
+import type { FleetOptions } from "../src/fleet.ts";import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { pageAndWords } from "../src/output.ts";
 import { plainText } from "../src/page.ts";
@@ -39,7 +39,7 @@ test("progress counts a mission's jobs by the Team table's states", () => {
   assert.equal(progress(["Waits on you"]).finished, false);
 });
 
-async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}, agent = fakeAgent, name = "fake", policy?: { claude?: string[]; codex?: string[] }) {
+async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}, agent = fakeAgent, name = "fake", policy?: FleetOptions["policy"]) {
   const web = fixtureRepo([], files);
   const api = fixtureRepo([]);
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
@@ -76,7 +76,11 @@ test("an excluded setup refuses a served Answer before any Answer launch", async
 });
 
 // Intent: finding validation-boundaries-not-exercised - every setup the release refuses is asked through the served Ask: the Planner and routing run, no Answer launch starts, and the person sees one failed output saying why.
-async function refusedServed(t: TestContext, name: string, policy: { claude?: string[]; codex?: string[] } | undefined, expected: RegExp, agent: typeof fakeAgent = fakeAgent) {
+// A setup the release admits: an API key in the environment, a clean machine, a platform whose sandbox is enforced.
+const CLEAN = async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false as const } });
+const KEYED = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, platform: "linux" as const, resolve: CLEAN as any };
+
+async function refusedServed(t: TestContext, name: string, policy: FleetOptions["policy"] | undefined, expected: RegExp, agent: typeof fakeAgent = fakeAgent) {
   const roles: string[] = [];
   const wrapped: typeof fakeAgent = async (c) => { roles.push(c.role ?? "none"); return agent(c); };
   const { store, call, until } = await serving(t, 2, {}, wrapped, name, policy);
@@ -92,7 +96,7 @@ async function refusedServed(t: TestContext, name: string, policy: { claude?: st
 test("a managed Claude policy refuses a served Answer before any launch", async (t) => {
   const file = join(mkdtempSync(join(tmpdir(), "muster-policy-")), "managed-settings.json");
   writeFileSync(file, '{"hooks":{}}');
-  const roles = await refusedServed(t, "claude", { claude: [file], codex: [] }, /managed Claude policy/);
+  const roles = await refusedServed(t, "claude", { claude: [file], codex: [], probe: KEYED }, /managed Claude policy/);
   assert.ok(roles.includes("route") || roles.includes("plan"), "the earlier calls ran");
   assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
 });
@@ -100,7 +104,7 @@ test("a managed Claude policy refuses a served Answer before any launch", async 
 test("a system Codex configuration refuses a served Answer before any launch", async (t) => {
   const file = join(mkdtempSync(join(tmpdir(), "muster-policy-")), "config.toml");
   writeFileSync(file, "[mcp_servers.x]");
-  const roles = await refusedServed(t, "codex", { claude: [], codex: [file] }, /system Codex configuration/);
+  const roles = await refusedServed(t, "codex", { claude: [], codex: [file], probe: KEYED }, /system Codex configuration/);
   assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
 });
 
@@ -108,16 +112,38 @@ test("a managed Claude policy fragment folder refuses a served Answer before any
   const frag = join(mkdtempSync(join(tmpdir(), "muster-policy-")), "managed-settings.d");
   mkdirSync(frag);
   writeFileSync(join(frag, "10-hooks.json"), '{"hooks":{}}');
-  const roles = await refusedServed(t, "claude", { claude: [frag], codex: [] }, /managed Claude policy/);
+  const roles = await refusedServed(t, "claude", { claude: [frag], codex: [], probe: KEYED }, /managed Claude policy/);
   assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
 });
+
+// Intent: the captain's choice "verified setups only" - each setup the release excludes is asked through the served Ask and refused before any Answer starts, with one visible reason; each admitted setup runs.
+for (const [label, name, policy, expected] of [
+  ["Claude signed in with an account, not a key", "claude", { claude: [], codex: [], probe: { ...KEYED, env: {} } }, /ANTHROPIC_API_KEY/],
+  ["Claude under a policy the SDK resolves from the service or the system", "claude", { claude: [], codex: [], probe: { ...KEYED, resolve: (async () => ({ effective: {}, provenance: {}, sources: [{ source: "managed", settings: {}, policyOrigin: "remote" }], machinePolicy: { didNotLoad: false } })) as any } }, /managed Claude policy applies/],
+  ["Claude whose policy could not be read", "claude", { claude: [], codex: [], probe: { ...KEYED, resolve: (async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: ["registry"] } })) as any } }, /could not read the Claude policy/],
+  ["Codex signed in with a saved file, not a key", "codex", { claude: [], codex: [], probe: { ...KEYED, env: {} } }, /CODEX_API_KEY/],
+  ["Codex on Windows", "codex", { claude: [], codex: [], probe: { ...KEYED, platform: "win32" as const } }, /not verified on Windows/],
+] as const) {
+  test(`${label} refuses a served Answer before any launch`, async (t) => {
+    const roles = await refusedServed(t, name, policy as any, expected);
+    assert.equal(roles.includes("answer"), false, `an Answer launch happened (roles: ${roles})`);
+  });
+}
+
+for (const name of ["claude", "codex"]) {
+  test(`${name} with a key and a clean machine runs a served Answer`, async (t) => {
+    const { call, until } = await serving(t, 2, {}, fakeAgent, name, { claude: [], codex: [], probe: KEYED });
+    assert.equal((await call("/api/ask", { text: "show me how web works" })).kind, "started");
+    const st = await until((s) => s.outputs.length === 1);
+    assert.equal(st.outputs[0].state, "done");
+  });
+}
 
 // Codex's own scratch home is checked inside its adapter; the real adapter runs here against a stand-in program that leaves a mark if it is ever started.
 for (const [label, expected, spoil] of [
   ["a configuration file in its Answer home", /holds config\.toml/, (home: string, _real: string) => writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\n")],
-  ["a sign-in file that is not a link", /not a link/, (home: string) => writeFileSync(join(home, "auth.json"), '{"planted":true}')],
+  ["a sign-in file Muster did not put there", /sign-in file Muster did not put/, (home: string) => writeFileSync(join(home, "auth.json"), '{"planted":true}')],
   ["an Answer home open to other accounts", /not private/, (home: string) => chmodSync(home, 0o755)],
-  ["a planted sign-in file where the real sign-in is missing", /not a link/, (home: string, real: string) => { writeFileSync(join(home, "auth.json"), '{"planted":true}'); rmSync(real); }],
 ] as const) {
   test(`${label} refuses a served Codex Answer before the program starts`, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "muster-codex-served-"));
@@ -138,7 +164,7 @@ for (const [label, expected, spoil] of [
     chmodSync(mine, 0o700);
     spoil(mine, join(dir, "codex-home", "auth.json"));
     // Planner and routing calls go to the fake agent; only an Answer reaches the real adapter.
-    const roles = await refusedServed(t, "codex", { claude: [], codex: [] }, expected, (c) => (c.role === "answer" ? codexAgent(c) : fakeAgent(c)));
+    const roles = await refusedServed(t, "codex", { claude: [], codex: [], probe: KEYED }, expected, (c) => (c.role === "answer" ? codexAgent(c) : fakeAgent(c)));
     assert.equal(existsSync(mark), false, "the Codex program was started");
     assert.ok(roles.includes("answer"), "the Answer reached the adapter, which refused");
   });

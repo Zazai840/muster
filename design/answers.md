@@ -1139,9 +1139,9 @@ note: open team rows to their output, a recap output, and export to Lavish were 
 ## A188 · outputs build · 2026-12-12
 builder's calls, not asked, each open in design/screens/outputs.md:
 - Sidebar: Outputs sits after Proposals (the order the plan card's mock-up showed), with a chart icon and a badge counting outputs not yet marked Got it.
-- Page palette: a page is always drawn on the dark palette ({colors.neutral} page, {colors.surface} panels), whatever the window's theme, because agents are told those colours. The frame around it follows the theme.
+- Page palette: see A191, which replaced the first build's dark-only page.
 - Buttons: Got it is the one main button; Ask a follow-up (an Answer job in the same project, words typed first, as Send back asks for a note) and Save as a doc (a Change job; Answer outputs that finished only) are glass.
-- Notes on a page's elements and Send notes, drawn on the plan card's mock-up, are not built: the sealed frame gives Muster no reach into the page. Ask a follow-up carries the person's words back instead.
+- Notes on a page's elements and Send notes, drawn on the plan card's mock-up, are not built: see A190.
 - States: empty "No outputs yet. Ask the bar something."; loading, error and offline use the Inbox's handling [A138]; a job that failed, was stopped or needs you has a page Muster writes (a three-step track ending in the state, with cost and time).
 - Ask bar: an Answer shows a loading line under the bar, then the drawn answer in a small frame with a link to each output of its mission; the person stays on their screen. A mission with any other job also opens the Planner, and each of its Answers still shows under the bar.
 - Team's idle view says how many outputs are new instead of hiding them.
@@ -1149,3 +1149,24 @@ builder's calls, not asked, each open in design/screens/outputs.md:
 where: outputs build
 
 - Review repairs, same build: a job the Planner leaves without a valid label starts nothing and the bar says the answer could not be read; approving a proposal's option always builds; Propose jobs are tasks that count toward the split gate; an Answer job runs in a fresh locked space and its result is checked for any change, ignored files included; the ask bar shows the drawn answer under it with a link to every output of the mission; the Inbox detail links to the output page.
+
+## A189 · outputs build · 2026-12-12
+asked: How widely should Muster support read-only Answers in this release?
+shown: launch after local checks only (comparison); verified setups only (recommended); build and verify file protection on more setups first
+picked: Release sooner with verified setups only
+where: card review of MUST-38 (question 1)
+note: an Answer starts only where its read-only boundary is established first: Claude with an API key, no managed policy the Agent SDK can resolve and a policy it could read; Codex with an enforced sandbox (not Windows), no system configuration and an API key in CODEX_API_KEY. Everything else is refused with a visible reason and no agent starts. Codex's saved sign-in is no longer linked into the Answer home: a renewal under a lock Muster does not share with the person's own Codex session is the only risk a key does not have.
+
+## A190 · outputs build · 2026-12-12
+asked: Should you be able to leave a note on a specific figure?
+shown: keep general follow-ups only; add figure notes and Send notes (none recommended)
+picked: Keep general follow-ups only
+where: card review of MUST-38 (question 3)
+note: closes the open note in A188; the frame stays sealed and Ask a follow-up carries the person's words back.
+
+## A191 · outputs build · 2026-12-12
+asked: Should output pages follow Muster's light and dark appearance?
+shown: keep output pages dark in both themes; match output pages to Appearance (none recommended)
+picked: Match output pages to Appearance
+where: card review of MUST-38 (question 4)
+note: replaces the dark-only page in A188. The frame defines the palette as variables for the window's current theme ({colors.neutral} and {colors.surface} in dark; the light values in DESIGN.md), agents are told to use them, Muster's own page is drawn from them, and a change of Appearance draws the frames again. A page that fixes its own colours keeps them.

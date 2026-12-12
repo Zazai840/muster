@@ -4,7 +4,7 @@ The person reads a visual page of your work before any words. Put one block in y
 <muster-output>
 one self-contained HTML fragment
 </muster-output>
-Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. For a change, draw its Before and its After as the first two figures (how it looked or worked, then how it does now), and give the check results apart from them. Say each figure's relationships in words in its aria-label (for example "Ask leads to Plan, Plan leads to Work"). Colours: page #1C1C1E, panels #2C2C2E, text #FFFFFF, muted text #AEAEB2, good #30D158, caution #FFD60A, bad #FF6961. Never mention merge conflicts.`;
+Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. For a change, draw its Before and its After as the first two figures (how it looked or worked, then how it does now), and give the check results apart from them. Say each figure's relationships in words in its aria-label (for example "Ask leads to Plan, Plan leads to Work"). Colours follow the person's light or dark window, so use these variables and no fixed colour: var(--page) background, var(--panel) panels, var(--text) text, var(--muted) muted text, var(--good), var(--caution), var(--bad). Set them in a style attribute or a <style> block (style="fill:var(--panel)"), because a fill="..." attribute cannot read a variable. Never mention merge conflicts.`;
 
 const OPEN = /<muster-output>/i, CLOSE = /<\/muster-output>/i;
 /** A page past this size is not drawn; its words are kept instead. */
