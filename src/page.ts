@@ -56,14 +56,15 @@ function rulesOf(html: string): Rules | null {
   const r: Rules = { any: false, names: new Set() };
   for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)(?:<\/style>|$)/gi)) {
     const css = m[1].replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ");
-    const open: { sel: string; from: number }[] = [];
+    const open: string[] = [];
     let chunk = 0;
     for (let i = 0; i < css.length; i++) {
       const c = css.charCodeAt(i);
-      if (c === 123) { open.push({ sel: css.slice(chunk, i), from: i + 1 }); chunk = i + 1; }
+      if (c === 123) { { const head = css.slice(chunk, i); open.push(head.slice(head.lastIndexOf(";") + 1)); } chunk = i + 1; }
       else if (c === 125) {
-        const o = open.pop();
-        if (o && GEOMETRY.test(css.slice(o.from, i))) for (const t of o.sel.matchAll(/([.#]?)([\w-]+)|\*|\[/g)) { if (t[2]) r.names.add(`${t[1]}${t[2].toLowerCase()}`); else r.any = true; }
+        // Only the text since the last brace is this block's own declarations: a nested rule's geometry belongs to its own selector, and no span is read twice.
+        const sel = open.pop();
+        if (sel !== undefined && GEOMETRY.test(css.slice(chunk, i))) for (const t of sel.matchAll(/([.#]?)([\w-]+)|\*|\[/g)) { if (t[2]) r.names.add(`${t[1]}${t[2].toLowerCase()}`); else r.any = true; }
         chunk = i + 1;
       }
     }

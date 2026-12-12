@@ -401,6 +401,10 @@ test("reading a deeply nested or huge page stays fast", () => {
   // Many shapes against a long stylesheet: each shape is looked up, never matched against the whole sheet, and every figure stays valid.
   const many = `<style>${Array.from({ length: 8_000 }, (_, i) => `.c${i}{width:9px;height:9px}`).join("")}</style><svg>${Array.from({ length: 8_000 }, (_, i) => `<rect class="c${i}"/>`).join("")}</svg>`;
   assert.equal(drawsSomething(many), true);
+  // Rules nested ten thousand deep are read once each, and a nested rule's geometry is credited to its own selector, never to the blocks around it.
+  const nest = `<style>${"@media x{".repeat(10_000)}.deep{width:9px}${"}".repeat(10_000)}</style><svg><rect class="deep"/></svg>`;
+  assert.equal(drawsSomething(nest), true);
+  assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });
 

@@ -234,20 +234,25 @@ test("both follow-up actions carry a styled page's every word and label with a n
   }
 });
 
-// Intent: finding follow-up-drops-page - the two actions carry the same bounded readable companion the output shows, so a long written answer never pushes the page's figure labels out of it.
-test("both follow-up actions carry what the output shows when a long answer meets a styled page", async (t) => {
+// Intent: finding follow-up-drops-page - the two actions carry exactly the bounded readable text GET /api/output shows, in both cutoff cases: a page label that survives only past the answer's cut, and a page whose every word the retained answer already says.
+test("both follow-up actions carry exactly what the output route shows when a long answer meets a styled page", async (t) => {
   const { store, call, until } = await serving(t);
-  const run = store.createRoutedRun("fake", 1, "", [{ goal: "a", kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } }]);
-  const [task] = store.tasks(run);
-  store.update(task.id, { status: "done", finished_at: 5, result: "Long answer. ".repeat(20_000), output: "<style>rect{fill:red}</style><svg role='img' aria-label='Ask leads to Plan'><rect width='9' height='9'/></svg>" });
-  const shown = pageAndWords(store.task(task.id)!)!.words;
-  assert.match(shown, /Ask leads to Plan/, "the display keeps the figure label");
-  let n = 1;
-  for (const kind of ["answer", "change"] as const) {
-    await call("/api/outputs/follow-up", { id: task.id, kind, text: "more" });
-    await until((s) => s.team.length >= ++n);
-    const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
-    assert.ok(goal.endsWith(`:\n${shown}`), `${kind}: carries exactly what the output shows, no more`);
+  const page = "<style>rect{fill:red}</style><svg role='img' aria-label='Ask leads to Plan'><rect width='9' height='9'/></svg>";
+  const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [past, early] = store.tasks(run);
+  store.update(past.id, { status: "done", finished_at: 5, result: "Long answer. ".repeat(20_000), output: page });
+  store.update(early.id, { status: "done", finished_at: 5, result: `Ask leads to Plan. ${"Long answer. ".repeat(20_000)}`, output: page });
+  let n = 2;
+  for (const [task, label] of [[past, "past the cut"], [early, "already said"]] as const) {
+    const shown = (await call(`/api/output?id=${task.id}`)).words as string;
+    assert.match(shown, /Ask leads to Plan/, `${label}: the display keeps the figure label`);
+    if (task === early) assert.equal(shown.length, 50_000, "an answer that already says the page's words keeps the whole allowance, nothing reserved");
+    for (const kind of ["answer", "change"] as const) {
+      await call("/api/outputs/follow-up", { id: task.id, kind, text: "more" });
+      await until((s) => s.team.length >= ++n);
+      const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+      assert.ok(goal.endsWith(`:\n${shown}`), `${label}, ${kind}: carries exactly what the output shows, no more`);
+    }
   }
 });
 

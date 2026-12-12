@@ -8,9 +8,11 @@ import { join } from "node:path";
 import { guardFrames } from "./guard.mjs";
 
 const smoke = process.argv.includes("--smoke");
+let child = null;
 if (smoke) {
   // A launch check touches no account: its own home, its own Electron profile, and a GitHub stand-in inside the service, so no GitHub sign-in is read.
-  const dir = mkdtempSync(join(tmpdir(), "muster-smoke-"));
+  // The launcher (electron/smoke.mjs) owns this folder and deletes it once Electron and its helper processes are gone.
+  const dir = process.env.MUSTER_SMOKE_DIR ?? mkdtempSync(join(tmpdir(), "muster-smoke-"));
   process.env.MUSTER_HOME = join(dir, "home");
   mkdirSync(process.env.MUSTER_HOME);
   app.setPath("userData", join(dir, "profile"));
@@ -25,7 +27,7 @@ if (smoke) {
 const home = process.env.MUSTER_HOME || join(homedir(), ".muster");
 const root = join(import.meta.dirname, "..");
 // The launch check needs a finished output to look at, in its own disposable home.
-if (smoke && spawnSync("node", [join(root, "electron", "smoke-seed.ts")], { env: process.env, cwd: root }).status !== 0) throw new Error("the launch check could not prepare its output");
+if (smoke && spawnSync("node", [join(root, "electron", "smoke-seed.ts")], { env: process.env, cwd: root }).status !== 0) { console.error("the launch check could not prepare its output"); process.exit(1); }
 const serveFile = join(home, "serve.json");
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -43,8 +45,13 @@ async function alive() {
 async function ensureServe() {
   let s = await alive();
   if (s) return s;
-  spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } }).unref();
-  for (let i = 0; i < 100 && !(s = existsSync(serveFile) && (await alive())); i++) await sleep(100);
+  // The service outlives the window, except under the launch check, which keeps a handle on it so it can stop it on every way out.
+  child = spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: !smoke, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } });
+  if (!smoke) child.unref();
+  // Ten seconds, and a service that has already exited is not waited for.
+  let gone = false;
+  child.once("exit", () => (gone = true));
+  for (let i = 0; i < 100 && !gone && !(s = existsSync(serveFile) && (await alive())); i++) await sleep(100);
   if (!s) throw new Error("muster serve did not start; is node 24 or newer on the PATH?");
   return s;
 }
@@ -126,12 +133,21 @@ async function checkOutputFrame() {
   if (!urls.length || urls.some((u) => !/^about:(srcdoc|blank)$/.test(u))) throw new Error(`the output frame left its page: ${urls.join(", ")}`);
 }
 
+// Under the launch check every exit stops the service it started and deletes its disposable home and profile; the real app's service lifetime is untouched.
+async function finish(code) {
+  if (smoke) {
+    for (const pid of new Set([child?.pid, svc?.pid])) if (pid) try { process.kill(pid); } catch {}
+    if (child && child.exitCode === null) await Promise.race([new Promise((ok) => child.once("exit", ok)), sleep(3000)]);
+  }
+  app.exit(code);
+}
+
 app.whenReady().then(async () => {
   // A launch check that cannot start its service fails at once instead of waiting.
   try { svc = await ensureServe(); } catch (e) {
     if (!smoke) throw e;
     console.error(String(e));
-    return app.exit(1);
+    return finish(1);
   }
   openWindow();
   if (smoke) {
@@ -142,16 +158,14 @@ app.whenReady().then(async () => {
         if (h === "Inbox") {
           await checkOutputFrame();
           console.log("SMOKE OK: window shows Inbox and a sealed Output frame that cannot leave its page");
-          process.kill(svc.pid);
-          return app.exit(0);
+          return finish(0);
         }
         await sleep(200);
       }
       throw new Error("the window never showed the Inbox");
     } catch (e) {
       console.error(String(e));
-      try { process.kill(svc.pid); } catch {}
-      return app.exit(1);
+      return finish(1);
     }
   }
   listen();
