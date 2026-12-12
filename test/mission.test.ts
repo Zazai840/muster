@@ -124,8 +124,8 @@ for (const [label, name, policy, expected] of [
   ["Claude under a policy the SDK resolves from the service or the system", "claude", { claude: [], codex: [], probe: { ...KEYED, resolve: (async () => ({ effective: {}, provenance: {}, sources: [{ source: "managed", settings: {}, policyOrigin: "remote" }], machinePolicy: { didNotLoad: false } })) as any } }, /managed Claude policy applies/],
   ["Claude whose policy could not be read", "claude", { claude: [], codex: [], probe: { ...KEYED, resolve: (async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: ["registry"] } })) as any } }, /could not read the Claude policy/],
   ["Codex signed in with a saved file, not a key", "codex", { claude: [], codex: [], probe: { ...KEYED, env: {} } }, /CODEX_API_KEY/],
-  ["Claude with every local check clean but no verified boundary", "claude", { claude: [], codex: [], probe: { ...KEYED, enforced: undefined } }, /has not verified that Claude(?:'|&#39;)s read-only limit holds/],
-  ["Codex with every local check clean but no verified boundary", "codex", { claude: [], codex: [], probe: { ...KEYED, enforced: undefined } }, /has not verified that Codex(?:'|&#39;)s read-only limit holds/],
+  ["Claude with every local check clean but no verified boundary", "claude", { claude: [], codex: [], probe: { ...KEYED, enforced: () => false } }, /has not verified that Claude(?:'|&#39;)s read-only limit holds/],
+  ["Codex with every local check clean but no verified boundary", "codex", { claude: [], codex: [], probe: { ...KEYED, enforced: () => false } }, /has not verified that Codex(?:'|&#39;)s read-only limit holds/],
   ["Codex on Windows", "codex", { claude: [], codex: [], probe: { ...KEYED, platform: "win32" as const } }, /not verified on Windows/],
 ] as const) {
   test(`${label} refuses a served Answer before any launch`, async (t) => {

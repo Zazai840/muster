@@ -4,7 +4,7 @@ import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
-import { answerRefusal, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
+import { answerRefusal, verifyAnswerBoundary, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { ownCodexHome, answerHomeIn, fixtureRepo } from "./helpers.ts";
@@ -699,7 +699,7 @@ test("an Answer is refused where its read-only boundary cannot be established", 
   assert.equal(await answerRefusal("codex", none, none, keyed), null);
   // Intent: finding answer-space-not-read-only - every local check passing is not a verified boundary; without one, and by default, a real adapter is refused.
   for (const [a, w] of [["claude", "Claude"], ["codex", "Codex"]] as const) {
-    assert.match((await answerRefusal(a, none, none, { ...keyed, enforced: undefined }))!, new RegExp(`has not verified that ${w}'s read-only limit holds`));
+    assert.match((await answerRefusal(a, none, none, { ...keyed, enforced: () => false }))!, new RegExp(`has not verified that ${w}'s read-only limit holds`));
     assert.match((await answerRefusal(a, none, none, { ...keyed, enforced: (x) => x !== a }))!, /has not verified/, "verified for the other agent only");
   }
   assert.equal(await answerRefusal("fake", none, none, { env: {} }), null, "the test agent is not an adapter");
@@ -707,7 +707,7 @@ test("an Answer is refused where its read-only boundary cannot be established", 
   for (const a of ["claude", "codex"]) {
     let read = 0;
     const counting = async () => { read++; return clean(); };
-    const why = (await answerRefusal(a, [write("m.json", "{}")], [write("c.toml", "")], { env: {}, platform: "win32", resolve: counting as any }))!;
+    const why = (await answerRefusal(a, [write("m.json", "{}")], [write("c.toml", "")], { env: {}, platform: "win32", resolve: counting as any, enforced: () => false }))!;
     assert.match(why, /has not verified/, `${a}: the one real reason`);
     assert.doesNotMatch(why, /API key|CODEX_API_KEY|ANTHROPIC_API_KEY|Windows|managed|system Codex/, `${a}: no advice that cannot help`);
     assert.equal(read, 0, `${a}: no policy was read`);
@@ -770,5 +770,47 @@ test("a Codex Answer gets an empty scratch home and the key from the environment
     delete process.env.SEEN;
     for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]], ["CODEX_API_KEY", save[2]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
     rmSync(mine, { recursive: true, force: true });
+  }
+});
+
+// Intent: the reviewer's finding "answer-production-admission-missing" and the captain's choice of verified setups only - one production setup is admitted because Muster has seen its
+// write refused by a boundary applied from outside the program, and every other setup stays refused. The boundary is macOS's own sandbox, so these run only there.
+const MAC = { skip: process.platform !== "darwin" && "the kernel boundary is applied on macOS only" };
+const sh = (command: string, args: string[], spawnArgs: any) =>
+  new Promise<number | null>((resolve) => spawnArgs.spawnClaudeCodeProcess({ command, args, cwd: tmpdir(), env: { PATH: "/usr/bin:/bin" }, signal: new AbortController().signal }).on("close", resolve));
+
+test("the boundary is seen to refuse a write and allow the scratch folder, and anything that cannot show both is not admitted", MAC, async () => {
+  assert.equal(await verifyAnswerBoundary(), true);
+  assert.equal(await verifyAnswerBoundary("linux"), false, "no sandbox program Muster can apply on other platforms");
+  assert.equal(await verifyAnswerBoundary("darwin", "/nonexistent/sandbox-exec"), false);
+  assert.equal(await verifyAnswerBoundary("darwin", undefined, () => "(version 1)(allow default)"), false, "a profile that refuses nothing");
+  assert.equal(await verifyAnswerBoundary("darwin", undefined, () => "(version 1)(allow default)(deny file-write*)"), false, "a profile that refuses everything");
+});
+
+test("Claude is admitted on the verified boundary with a key; Codex and Gemini stay refused", MAC, async () => {
+  const none: string[] = [];
+  const probe = { env: { ANTHROPIC_API_KEY: "k", CODEX_API_KEY: "k" }, resolve: (async () => ({ machinePolicy: { didNotLoad: false }, sources: [] })) as any };
+  assert.equal(await answerRefusal("claude", none, none, probe), null);
+  assert.match((await answerRefusal("codex", none, none, probe))!, /has not verified that Codex/);
+  assert.match((await answerRefusal("gemini", none, none, probe))!, /cannot be kept read-only/);
+});
+
+test("an Answer's program cannot write outside its scratch folder, though it asks to", MAC, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "muster-space-"));
+  try {
+    const outside = join(dir, "changed.txt"), seen: string[] = [];
+    // The agent stand-in reaches the real spawn the adapter hands the SDK, and runs a real program through it.
+    const query = async function* (a: { options: Record<string, any> }) {
+      seen.push(`write outside: exit ${await sh("/bin/sh", ["-c", `echo x > ${outside}`], a.options)}`);
+      seen.push(`write home: exit ${await sh("/bin/sh", ["-c", 'echo x > "$HOME/ok"'], a.options)}`);
+      yield { type: "result", subtype: "success", result: seen.join("\n") };
+    };
+    const r = await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
+    assert.doesNotMatch(r.summary, /write outside: exit 0/);
+    assert.match(r.summary, /write outside: exit [1-9]/);
+    assert.match(r.summary, /write home: exit 0/);
+    assert.equal(existsSync(outside), false, "the refused write left nothing behind");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

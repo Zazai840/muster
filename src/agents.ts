@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SpawnOptions, resolveSettings } from "@anthropic-ai/claude-agent-sdk";
@@ -175,13 +176,44 @@ const present = (f: string): boolean => {
 };
 
 /** What the refusal reads besides the managed files; tests give disposable ones. */
-export interface Probe { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; resolve?: typeof resolveSettings; enforced?: (agent: string) => boolean }
+export interface Probe { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; resolve?: typeof resolveSettings; enforced?: (agent: string) => boolean | Promise<boolean> }
+
+const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /**
- * Whether Muster has verified that this agent's read-only boundary holds on this computer. None is yet: Claude can be sent policy from a service when it starts, which nothing here can read first,
- * and the installed Codex program's sandbox is the program's own claim, not something Muster has seen deny a write. A setup is added here only with a check that observes the denial.
+ * The kernel's own limit on an Answer's program and everything it starts (hooks, servers, shells): it may read, and may write only to the scratch folder and devices.
+ * It holds whatever policy or settings the program loads, because it is applied from outside it. Seatbelt wants real paths, so the folder is resolved first.
  */
-const enforced = (_agent: string): boolean => false;
+export const answerProfile = (scratch: string): string => `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath ${JSON.stringify(realpathSync(scratch))}) (subpath "/dev"))`;
+
+/** Runs a command under the profile; resolves with its exit code, or null when the sandbox program could not start. */
+const underProfile = (profile: string, argv: string[], exe = SANDBOX_EXEC): Promise<number | null> =>
+  new Promise((resolve) => execFile(exe, ["-p", profile, ...argv], (e) => resolve(e ? (typeof (e as { code?: unknown }).code === "number" ? (e as { code: number }).code : null) : 0)));
+
+/**
+ * Whether the boundary holds here, seen to hold: a write outside the scratch folder is refused (also from a child of a child) and a write inside it goes through, so a broken
+ * profile cannot pass by refusing everything. Only macOS has a sandbox program Muster can apply from outside; every other platform is refused.
+ */
+export async function verifyAnswerBoundary(platform: NodeJS.Platform = process.platform, exe = SANDBOX_EXEC, profileOf: (scratch: string) => string = answerProfile): Promise<boolean> {
+  if (platform !== "darwin" || !existsSync(exe)) return false;
+  const root = mkdtempSync(join(tmpdir(), "muster-boundary-"));
+  try {
+    const scratch = join(root, "scratch"), outside = join(root, "outside");
+    mkdirSync(scratch);
+    mkdirSync(outside);
+    const profile = profileOf(scratch);
+    const inside = await underProfile(profile, ["/bin/sh", "-c", `echo x > ${JSON.stringify(join(scratch, "f"))}`], exe);
+    const denied = await underProfile(profile, ["/bin/sh", "-c", `/bin/sh -c 'echo x > ${join(outside, "f")}'`], exe);
+    return inside === 0 && denied !== null && denied !== 0 && !existsSync(join(outside, "f")) && existsSync(join(scratch, "f"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Claude is the one setup with that boundary applied (see claudeAgent); Codex's sandbox is its own program's claim, and Gemini has none. */
+const enforced = async (agent: string): Promise<boolean> => agent === "claude" && (await boundary());
+let seen: Promise<boolean> | undefined;
+const boundary = () => (seen ??= verifyAnswerBoundary());
 
 /**
  * Why an agent cannot run an Answer job here, or null. An Answer runs only where its read-only boundary is verified before it starts; anything else is refused with a reason.
@@ -194,7 +226,7 @@ export async function answerRefusal(agent: string, claude: readonly string[] = M
   const env = probe.env ?? process.env, platform = probe.platform ?? process.platform;
   if (!READ_ONLY_AGENTS.includes(agent)) return `${agent} cannot be kept read-only yet, so it does not run Answer jobs.`;
   // First, so a setup nothing can admit is refused at once, without reading its policy or telling the person to configure a key that would not help.
-  if ((agent === "claude" || agent === "codex") && !(probe.enforced ?? enforced)(agent)) return `Muster has not verified that ${agent === "claude" ? "Claude" : "Codex"}'s read-only limit holds on this computer, so it does not run Answer jobs here.`;
+  if ((agent === "claude" || agent === "codex") && !(await (probe.enforced ?? enforced)(agent))) return `Muster has not verified that ${agent === "claude" ? "Claude" : "Codex"}'s read-only limit holds on this computer, so it does not run Answer jobs here.`;
   if (agent === "claude") {
     if (claude.some(present)) return "A managed Claude policy on this computer can add hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
     if (!env.ANTHROPIC_API_KEY) return "Claude runs Answer jobs only with an API key in ANTHROPIC_API_KEY. A signed-in account can receive policy from a service that Muster cannot see, so Claude does not run Answer jobs here.";
@@ -229,9 +261,19 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       ? { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true }
       : { permissionMode: "acceptEdits" };
     // The SDK's own spawn would leave the Claude process in muster's group, out of reach of kill and resume.
+    // An Answer's program starts inside the kernel boundary, with its home and temporary folders moved into the one place it may write; it never starts without it.
+    const scratches: string[] = [];
     const spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }: SpawnOptions) => {
       signal.throwIfAborted();
       halt?.();
+      if (role === "answer") {
+        if (process.platform !== "darwin" || !existsSync(SANDBOX_EXEC)) throw new AgentError("Muster cannot put Claude's Answer inside a read-only boundary here, so it did not start.");
+        const scratch = realpathSync(mkdtempSync(join(tmpdir(), "muster-answer-")));
+        scratches.push(scratch);
+        args = ["-p", answerProfile(scratch), command, ...args];
+        command = SANDBOX_EXEC;
+        env = { ...env, HOME: scratch, TMPDIR: scratch, CLAUDE_CONFIG_DIR: scratch };
+      }
       const child = spawn(command, args, { cwd, env: env as NodeJS.ProcessEnv, detached: true, stdio: ["pipe", "pipe", "inherit"] });
       if (child.pid) onPid(child.pid);
       signal.addEventListener("abort", () => child.pid && killGroup(child.pid), { once: true });
@@ -254,7 +296,8 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       throw new Error("claude finished without a result message");
     };
     // Claude keeps sessions per folder, and a send-back runs in a fresh space, so the old session may not be found: start fresh then.
-    if (!resume) return run();
+    try {
+    if (!resume) return await run();
     try {
       return await run(resume);
     } catch (e) {
@@ -264,6 +307,9 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       const r = await run();
       const add = (a: number | null | undefined, b: number | null) => (a == null ? b : b === null ? a : a + b);
       return { ...r, costUsd: add(spent.costUsd, r.costUsd), inputTokens: add(spent.inputTokens, r.inputTokens), outputTokens: add(spent.outputTokens, r.outputTokens) };
+    }
+    } finally {
+      for (const d of scratches) rmSync(d, { recursive: true, force: true });
     }
   };
 }
