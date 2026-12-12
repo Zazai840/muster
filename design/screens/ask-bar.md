@@ -2,7 +2,7 @@
 
 Pattern: a bar on every screen, opened with ⌘K [A34, A120]
 The Planner labels each job Answer, Change or Propose [A185]. An Answer job is read-only and its page appears on Outputs; right under the bar a loading line becomes the drawn answer in a small sealed frame, with a link to each of the mission's outputs on Outputs [A134, A188]
-A mission with a Change job opens the Planner; a Propose job opens Proposals [A188]
+A mission with a Change or Propose job opens the Planner; a planned Propose job's output opens its own options on Proposals. Only the explicit "propose ..." entry opens Proposals directly [A188]. Dropping a proposed split in the Planner ends the bar's wait for its answers.
 Muster works out the space from the words; when it cannot tell, it asks the person to pick before anything starts [A17, A135]
 
 | State | Answer |

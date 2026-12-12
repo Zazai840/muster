@@ -422,11 +422,14 @@ function sanitize(html) {
 const frameDoc = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
 const frameFor = (title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${esc(frameDoc(page))}"></iframe>`;
 
+// A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
+const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
 async function loadPage(id) {
-  if (S.out.pages[id] !== undefined) return;
-  S.out.pages[id] = null;
+  const key = pageKey(id);
+  if (S.out.pages[key] !== undefined) return;
+  S.out.pages[key] = null;
   const r = await fetch(`/api/output?id=${id}`).then((x) => x.json()).catch(() => ({ error: "offline" }));
-  S.out.pages[id] = r.html ?? { error: r.error };
+  S.out.pages[key] = r.html ?? { error: r.error };
   if (S.ask.watch) renderAsk();
   if (screen() === "outputs") render();
 }
@@ -459,7 +462,7 @@ function renderOutputs() {
   patch("o-list", list.map((x) => `<li role="option" class="row" data-okey="${x.id}" aria-selected="${x.id === o.sel}" tabindex="${x.id === o.sel ? 0 : -1}">${x.seen ? "" : '<span class="vh">New: </span><span class="dot" aria-hidden="true"></span>'}<span class="ptitle">${esc(x.title)}</span><span class="muted">${KIND[x.kind]}</span></li>`).join(""));
   const meta = [KIND[cur.kind], cur.project, STATE[cur.state] === "Done" ? null : STATE[cur.state], when(cur.at), cur.cost !== null ? money(cur.cost) : null].filter(Boolean).map(esc).join(" · ");
   patch("o-head", `<h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${cur.note ? `<p class="verdict ${cur.state}" role="status">${esc(cur.note)}</p>` : ""}`);
-  const page = o.pages[cur.id];
+  const page = o.pages[pageKey(cur.id)];
   // Muster's own note is above the frame, so what the agent drew can never read as the verdict.
   patch("o-frame", typeof page === "string" ? frameFor(cur.title, page)
     : page ? `<p class="err" role="alert">The page couldn't be loaded.</p><div class="actions"><button class="glass" data-oact="reload"${dis}>Try again</button></div>`
@@ -477,7 +480,7 @@ function pickOutput(id) {
   o.sel = id;
   o.asking = null;
   o.msg = null;
-  if (o.pages[id] && typeof o.pages[id] === "object") delete o.pages[id];
+  if (typeof o.pages[pageKey(id)] === "object" && o.pages[pageKey(id)]) delete o.pages[pageKey(id)];
   if (location.hash.startsWith("#outputs/")) location.hash = "#outputs";
   render();
   $(`[data-okey="${id}"]`)?.focus();
@@ -489,7 +492,7 @@ async function outputAct(act) {
   o.msg = null;
   delete o.errors[id];
   if (act === "options") { const p = S.data.outputs.find((x) => x.id === id)?.proposal; if (p) { S.pp.sel = p; location.hash = "#proposals"; } return; }
-  if (act === "reload") { delete o.pages[id]; render(); return; }
+  if (act === "reload") { delete o.pages[pageKey(id)]; render(); return; }
   if (act === "follow") { o.asking = id; o.text = ""; render(); $("#ofollow")?.focus(); return; }
   if (S.offline) return;
   let r;
@@ -533,6 +536,13 @@ function setAsk(html) {
   askHtml = html;
   askOut.innerHTML = html;
 }
+// The watched answers' shell: set up once, then each slot is patched on its own (see renderAsk).
+const askJobs = new Map();
+function setAskShell() {
+  if ($("#ask-frames")) return;
+  askJobs.clear();
+  setAsk(`<div class="panel answer" role="status"><div id="ask-frames"></div><div id="ask-links"></div><div id="ask-pending"></div></div>`);
+}
 function renderAsk() {
   const a = S.ask;
   if (a.busy) setAsk(`<div class="panel answer" role="status" aria-label="Loading"><div class="skel-row"></div></div>`);
@@ -543,19 +553,26 @@ function renderAsk() {
       ${chips ? `<div class="actions">${chips}<button type="button" class="glass" data-pick-go${a.chosen.size ? "" : " disabled"}>Start</button></div>` : ""}</div>`);
   } else if (a.watch) {
     // Each Answer of the mission is drawn under the bar as it lands, with a link to every output of the mission on Outputs, whatever the rest of the mission is.
+    // Every Answer has its own slot, patched only when its own markup changes, so a sibling landing never reloads one being read.
     const mine = S.data.outputs.filter((x) => x.mission === a.watch.mission);
     const waiting = S.data.missions.find((m) => m.id === a.watch.mission && m.state === "proposed");
     const answers = mine.filter((x) => x.kind === "answer");
-    const shown = answers.map((x) => {
+    setAskShell();
+    const slots = $("#ask-frames");
+    for (const el of [...slots.children]) if (!answers.some((x) => String(x.id) === el.dataset.askJob)) { askJobs.delete(el.dataset.askJob); el.remove(); }
+    answers.forEach((x, i) => {
       loadPage(x.id);
-      const page = S.out.pages[x.id];
-      return typeof page === "string" ? frameFor(x.title, page, "askframe")
+      const page = S.out.pages[pageKey(x.id)];
+      const html = typeof page === "string" ? frameFor(x.title, page, "askframe")
         : page ? `<p class="err" role="alert">The answer couldn't be loaded.</p><div class="actions"><button type="button" class="glass" data-ask-retry="${x.id}">Try again</button></div>`
         : `<div role="status" aria-label="Loading"><div class="skel-row"></div></div>`;
-    }).join("");
-    const links = mine.length ? `<ul class="titles">${mine.map((x) => `<li><a class="textlink" href="#outputs/${x.id}">${esc(x.title)}</a></li>`).join("")}</ul>` : "";
-    const pending = waiting ? `<p class="muted">The split waits for your approval in the Planner.</p>` : answers.length < a.watch.answers ? `<div role="status" aria-label="Working on it"><div class="skel-row"></div></div>` : "";
-    setAsk(`<div class="panel answer" role="status">${shown}${links}${pending}</div>`);
+      let el = slots.querySelector(`[data-ask-job="${x.id}"]`);
+      if (!el) { el = document.createElement("div"); el.dataset.askJob = x.id; }
+      if (slots.children[i] !== el) slots.insertBefore(el, slots.children[i] ?? null);
+      if (askJobs.get(String(x.id)) !== html) { askJobs.set(String(x.id), html); el.innerHTML = html; }
+    });
+    $("#ask-links").innerHTML = mine.length ? `<ul class="titles">${mine.map((x) => `<li><a class="textlink" href="#outputs/${x.id}">${esc(x.title)}</a></li>`).join("")}</ul>` : "";
+    $("#ask-pending").innerHTML = waiting ? `<p class="muted">The split waits for your approval in the Planner.</p>` : answers.length < a.watch.answers ? `<div role="status" aria-label="Working on it"><div class="skel-row"></div></div>` : "";
   } else setAsk("");
 }
 async function ask(projects) {
@@ -587,7 +604,7 @@ askIn.addEventListener("input", () => { if (S.ask.watch || S.ask.pick || S.ask.e
 askIn.addEventListener("keydown", (e) => { if (e.key === "Escape") { S.ask = { chosen: new Set() }; renderAsk(); askIn.blur(); } });
 askOut.addEventListener("click", (e) => {
   const retry = e.target.closest("[data-ask-retry]");
-  if (retry) { delete S.out.pages[retry.dataset.askRetry]; renderAsk(); return; }
+  if (retry) { delete S.out.pages[pageKey(Number(retry.dataset.askRetry))]; renderAsk(); return; }
   const t = e.target.closest("[data-pick],[data-pick-go]");
   if (!t) return;
   if (t.dataset.pickGo !== undefined) return ask([...S.ask.chosen]);
@@ -920,7 +937,12 @@ main.addEventListener("click", (e) => {
   else if (t.dataset.addSub !== undefined) save({ subscriptions: [...S.data.settings.subscriptions, $("#add-sub").value] });
   else if (t.dataset.stop) post("/api/stop", { id: Number(t.dataset.stop) });
   else if (t.dataset.approveM) post("/api/mission/approve", { id: Number(t.dataset.approveM) });
-  else if (t.dataset.dropM) post("/api/mission/drop", { id: Number(t.dataset.dropM) });
+  else if (t.dataset.dropM) {
+    const id = Number(t.dataset.dropM);
+    // A dropped split never runs, so the answers the bar was waiting for cannot arrive.
+    if (S.ask.watch?.mission === id) { S.ask = { chosen: new Set() }; renderAsk(); }
+    post("/api/mission/drop", { id });
+  }
   else if (t.dataset.remove) save({ subscriptions: S.data.settings.subscriptions.filter((s) => s !== t.dataset.remove) });
 });
 main.addEventListener("input", (e) => {

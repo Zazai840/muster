@@ -4,7 +4,7 @@ Pattern: list on the left, the page on the right, as the Inbox lays out list and
 Goal and main action: see what a job produced, then press Got it [A185, A188]
 Order: the job's title, one meta line (kind, project, state if not done, date, cost), the page in a sealed frame, then the buttons [A188]
 Page: agent-written HTML with inline SVG, cleaned in the window (scripts, links, forms and external files removed) and shown in a frame with no scripts, no network, no navigation and no reach into Muster; always on the dark palette [A185, A188]
-Note: when a job failed, was stopped or needs you, Muster's own one-line note shows above the frame, so a page can never read as the verdict [A188]
+Note: when a job failed, was stopped or needs you, Muster's own one-line note shows above the frame, so a page can never read as the verdict. A Change that the Inbox still holds as flagged says why; once the person merges, drops or sends it back it reads Done with a note saying which, and its page is drawn again with that state [A188]
 Keys: ArrowUp and ArrowDown on the list move between outputs; the page being read stays in place when the team's state refreshes [A188]
 A page that fails to load shows Try again [A138]
 A job whose agent sent no page, or one too big, gets a page Muster writes: a three-step track ending in the job's state, cost and time, then a few words [A188]

@@ -1,4 +1,4 @@
-import type { Kind, Task } from "./db.ts";
+import { activeMerge, type Kind, type Task } from "./db.ts";
 import type { Facts } from "./checks.ts";
 import { flagFor, section } from "./inbox.ts";
 
@@ -28,12 +28,20 @@ export interface Output {
 
 const factsOf = (t: Task): Facts | null => (t.facts ? (JSON.parse(t.facts) as Facts) : null);
 
+/** The person's decision on a result, or a merge under way: it leaves the Inbox, so its flag no longer applies. */
+const decided = (t: Task) => t.verdict !== null || activeMerge(t) !== null;
+
 /**
  * A job has ended when it is done, failed or stopped, or an agent flagged it; a job still waiting for a project has not.
- * A done Change that the Inbox flags (failed checks, held-out tests under the bar, an incomplete report, a returned merge) shows as needing the person, from the same facts.
+ * A Change that the Inbox still holds as flagged (failed checks, held-out tests under the bar, an incomplete report, a returned merge) needs the person, from the same facts;
+ * once the person has decided it, or a merge is under way, it is done.
  */
-const endState = (t: Task): EndState | null =>
-  t.status === "done" ? (t.kind === "change" && factsOf(t) && flagFor(t, factsOf(t)!) ? "needs-you" : "done") : t.status === "failed" ? "failed" : t.status === "killed" ? "stopped" : t.status === "needs-you" && t.finished_at !== null ? "needs-you" : null;
+const endState = (t: Task): EndState | null => {
+  const open = !decided(t);
+  if (t.status === "done") return open && t.kind === "change" && factsOf(t) && flagFor(t, factsOf(t)!) ? "needs-you" : "done";
+  if (t.status === "needs-you") return t.finished_at === null ? null : open ? "needs-you" : "done";
+  return t.status === "failed" ? "failed" : t.status === "killed" ? "stopped" : null;
+};
 
 const first = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const titleOf = (t: Task) => first((t.facts && (JSON.parse(t.facts) as Facts).report.title) || t.goal.split("\n")[0], 120);
@@ -41,6 +49,10 @@ const titleOf = (t: Task) => first((t.facts && (JSON.parse(t.facts) as Facts).re
 const noteFor = (t: Task, state: EndState): string | null => {
   if (state === "failed") return t.error || "The agent stopped before it finished.";
   if (state === "stopped") return "You stopped this job.";
+  if (t.verdict === "merged") return "Merged.";
+  if (t.verdict === "dropped") return "You dropped this result. It was not merged.";
+  if (t.verdict === "sent-back") return "You sent this back.";
+  if (activeMerge(t)) return "Being merged.";
   if (state === "needs-you") return (factsOf(t) && flagFor(t, factsOf(t)!)) || "Flagged: the agent needs you.";
   return null;
 };

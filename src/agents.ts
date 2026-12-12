@@ -125,6 +125,12 @@ interface ClaudeResult {
 }
 type ClaudeQuery = (a: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<ClaudeResult>;
 
+/**
+ * An Answer reads and nothing else. `tools` limits the built-ins only, so the rest is closed as well: no settings file (its hooks, permission rules and servers),
+ * no MCP server or plugin, and anything not named is denied rather than asked.
+ */
+const ANSWER_ONLY = { tools: ["Read", "Grep", "Glob"], allowedTools: ["Read", "Grep", "Glob"], permissionMode: "dontAsk", settingSources: [], mcpServers: {}, strictMcpConfig: true, plugins: [] };
+
 /** Claude through the Agent SDK. `queryFn` is injectable so tests need no network or key. */
 export function claudeAgent(queryFn?: ClaudeQuery): Agent {
   return async ({ goal, cwd, signal, isolated, onPid, role, resume }) => {
@@ -144,7 +150,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       return child;
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
-    const readOnly = role === "route" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : role === "answer" ? { tools: ["Read", "Grep", "Glob"] } : {};
+    const readOnly = role === "route" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : role === "answer" ? ANSWER_ONLY : {};
     const run = async (resumeId?: string): Promise<AgentResult> => {
       const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess, ...(resumeId && { resume: resumeId }) };
       for await (const m of query({ prompt: goal, options })) {

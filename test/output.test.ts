@@ -4,11 +4,13 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
-import { fakeAgent, type Agent } from "../src/agents.ts";
+import { claudeAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { fixtureRepo } from "./helpers.ts";
 import { OUTPUT_BRIEF, outputFor, pageFor, splitOutput, type EndState } from "../src/output.ts";
+import { drawsSomething } from "../src/page.ts";
+import { sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt } from "../src/rigor.ts";
 
@@ -57,14 +59,19 @@ test("every situation a job can end in has one output with a page that draws som
             const o = outputFor(t), page = pageFor(t);
             n++;
             if (expected === null) { assert.deepEqual([o, page], [null, null], label); continue; }
-            const want = t.kind === "change" || expected !== "needs-you" || over.status === "needs-you" ? expected : "done";
+            // A flag means something only for a change; and once the person has decided a finished result it leaves the Inbox, so it no longer needs them.
+            const finished = over.status === "done" || over.status === "needs-you";
+            const decided = verdict !== null && finished;
+            const flagged = expected === "needs-you" && (t.kind === "change" || over.status === "needs-you");
+            const want: EndState = flagged && !decided ? "needs-you" : expected === "needs-you" ? "done" : expected;
             assert.equal(o?.id, 1, label);
             assert.equal(o!.state, want, label);
             // The agent's page when it holds a shape or words; otherwise Muster's, which always has a title and a track.
             if (output !== null && drawn.includes(output)) assert.equal(page, output, label);
             else assert.ok(page!.startsWith("<h1>") && page!.includes("<svg"), label);
             // Muster's own word on how the job ended is there for everything but a plain success.
-            assert.equal(o!.note !== null, want !== "done", label);
+            assert.equal(o!.note !== null, want !== "done" || decided, label);
+            if (decided) assert.match(o!.note!, { merged: /Merged/, dropped: /dropped/, "sent-back": /sent this back/ }[verdict], label);
           }
   assert.ok(n > 1000);
 });
@@ -261,4 +268,87 @@ test("the window's frame guard lets the main frame and a frame's own page throug
   assert.equal(allowFrameNavigation({ url: "about:srcdoc", isMainFrame: false }), true);
   assert.equal(allowFrameNavigation({ url: "about:blank", isMainFrame: false }), true);
   for (const url of ["https://example.com/", "http://127.0.0.1:1/api/state", "data:text/html,x", "file:///etc/passwd", "about:srcdoc#x"]) assert.equal(allowFrameNavigation({ url, isMainFrame: false }), false, url);
+});
+
+// Intent: finding checks-miss-visible-result-and-boundaries - the handler the window installs cancels a frame's navigation to the web and leaves the main frame's alone.
+test("the window's installed frame guard cancels a child frame's navigation event", async () => {
+  const { guardFrames } = await import("../electron/guard.mjs");
+  let handler!: (e: never) => void;
+  guardFrames({ on: (name: string, h: (e: never) => void) => { assert.equal(name, "will-frame-navigate"); handler = h; } });
+  const fire = (url: string, isMainFrame: boolean) => { const e = { url, isMainFrame, prevented: false, preventDefault() { this.prevented = true; } }; handler(e as never); return e.prevented; };
+  assert.equal(fire("https://example.com/", false), true);
+  assert.equal(fire("about:srcdoc", false), false);
+  assert.equal(fire("http://127.0.0.1:1/", true), false);
+});
+
+// Intent: finding page-can-omit-answer - a page counts as drawn only when something reaches the screen: an empty canvas, a zero-size or non-svg shape, hidden words and a lone svg title do not.
+test("a page that draws nothing visible is not a page", () => {
+  const nothing = ["<canvas width='100' height='40'></canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>"];
+  const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>"];
+  for (const h of nothing) assert.equal(drawsSomething(h), false, h);
+  for (const h of something) assert.equal(drawsSomething(h), true, h);
+  assert.equal(splitOutput("<muster-output><canvas></canvas></muster-output>\nAnswer: 4").page, null);
+});
+
+// Intent: finding output-flag-disagrees-with-inbox - a result the person sent back (through the Inbox, which starts a redo) no longer says it needs them, and says what happened.
+test("a sent-back result's output leaves Needs you and its page is fetched again", async () => {
+  const fx = fixtureRepo([], { "muster.json": JSON.stringify({ gate: "printf '# pass 1\\n# fail 1\\n'; exit 1" }) });
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  const run = store.createRoutedRun("fake", 1, base, [{ goal: "add a limiter", kind: "change", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: fakeAgent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } } });
+  const id = store.tasks(run)[0].id;
+  assert.equal(outputFor(store.task(id)!)!.state, "needs-you");
+  assert.match(pageFor(store.task(id)!)!, /Needs you/);
+  const r = await sendBack(store, fx.dir, id, "also add a test");
+  assert.equal(r.ok, true);
+  const after = outputFor(store.task(id)!)!;
+  assert.deepEqual([after.state, after.note], ["done", "You sent this back."]);
+  assert.doesNotMatch(pageFor(store.task(id)!)!, /Needs you/);
+  assert.equal(outputFor(store.task(r.newId!)!), null, "the redo has no output until it ends");
+  store.close();
+});
+
+// Intent: finding careful-output-stale - the report and page shown are those of the revision that was committed: a repair that changed the code with an incomplete report is flagged and not shown as the old report; one that changed nothing keeps the old pair.
+for (const [name, fixes, want] of [["an incomplete report with new code", { writes: true, report: "Title: feat: fixed\n## Intent\nonly this" }, "incomplete"], ["a complete report with no code change", { writes: false, report: "ok" }, "kept"]] as const)
+  test(`a Careful job with ${name} never shows the other revision's report`, async () => {
+    const fx = fixtureRepo([]);
+    const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+    const base = await currentCommit(fx.dir);
+    const whole = (n: number) => `Title: feat: add a thing ${n}\n## Intent\nwhy ${n}\n## What changed\nit ${n}\n## Verified\nran ${n}\n## Risk\nlow\n## Not done\nnothing`;
+    let builds = 0;
+    const agent: Agent = async (c) => {
+      const usage = { costUsd: 0, inputTokens: 1, outputTokens: 1 };
+      if (c.role === "review") return { summary: builds > 1 ? "Verdict: pass" : "Verdict: changes\n- [auto-fix] tidy it", ...usage };
+      if (c.role !== "code") return fakeAgent(c);
+      builds++;
+      if (builds === 1 || fixes.writes) writeFileSync(join(c.cwd, `f${builds}.txt`), "x\n");
+      if (builds === 1) return { summary: `<muster-output><h1>First</h1><p>the first page</p></muster-output>\n${whole(1)}`, ...usage };
+      return { summary: `<muster-output><h1>Second</h1><p>the second page</p></muster-output>\n${fixes.report === "ok" ? whole(2) : fixes.report}`, ...usage };
+    };
+    const run = store.createRoutedRun("fake", 1, base, [{ goal: "add a thing", kind: "change", level: "careful", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+    await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } } });
+    const t = store.task(store.tasks(run)[0].id)!;
+    const facts = JSON.parse(t.facts!);
+    if (want === "incomplete") {
+      assert.notEqual(facts.report.state, "ok");
+      assert.doesNotMatch(t.result!, /ran 1/);
+      assert.match(pageFor(t)!, /Second/);
+    } else {
+      assert.equal(facts.report.state, "ok");
+      assert.match(t.result!, /ran 1/);
+      assert.doesNotMatch(t.result!, /ran 2/);
+      assert.match(pageFor(t)!, /First/);
+      assert.doesNotMatch(pageFor(t)!, /Second/);
+    }
+    store.close();
+  });
+
+// Intent: finding answer-space-not-read-only - the Claude Answer is started with every route to a write closed: only reading tools, no settings, servers or plugins, nothing unnamed allowed.
+test("the Claude Answer role is started read-only in every way the SDK offers", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const query = (a: { prompt: string; options: Record<string, unknown> }) => (seen.push(a.options), (async function* () { yield { type: "result", subtype: "success", result: "ok", total_cost_usd: 0, usage: {}, session_id: "s" }; })());
+  await claudeAgent(query as never)({ goal: "g", role: "answer", cwd: "/tmp", signal: new AbortController().signal, isolated: true, onPid: () => {} });
+  const o = seen[0];
+  assert.deepEqual([o.tools, o.allowedTools, o.permissionMode, o.settingSources, o.mcpServers, o.strictMcpConfig, o.plugins], [["Read", "Grep", "Glob"], ["Read", "Grep", "Glob"], "dontAsk", [], {}, true, []]);
 });

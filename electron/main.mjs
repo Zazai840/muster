@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, existsSync, mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { allowFrameNavigation } from "./guard.mjs";
+import { guardFrames } from "./guard.mjs";
 
 const smoke = process.argv.includes("--smoke");
 if (smoke) process.env.MUSTER_HOME = mkdtempSync(join(tmpdir(), "muster-smoke-"));
@@ -43,9 +43,7 @@ function openWindow() {
   if (win && !win.isDestroyed()) return win.show();
   win = new BrowserWindow({ width: 1280, height: 800, minWidth: 640, minHeight: 480, title: "Muster", show: !smoke || process.argv.includes("--show") });
   // A page in an Outputs frame may carry a link; the frame may show its own page and nothing else.
-  win.webContents.on("will-frame-navigate", (e) => {
-    if (!allowFrameNavigation(e)) e.preventDefault();
-  });
+  guardFrames(win.webContents);
   win.loadURL(url());
   win.on("closed", () => (win = null));
   return win;

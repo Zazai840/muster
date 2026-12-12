@@ -303,3 +303,32 @@ test("a Propose output opens its own options", async (t) => {
   await page.waitForFunction(() => location.hash === "#proposals");
   assert.match(await page.locator("main").innerText(), /settings page/);
 });
+
+// Intent: finding ask-inline-frame-reloads - an Answer already drawn under the bar stays mounted while a sibling Answer lands.
+test("a sibling answer landing does not reload the answer being read", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route("**/api/output*", async (r) => { if (++calls > 1) await gate; await r.continue(); });
+  await ask(page, "@web show me one; show me two");
+  await page.locator("iframe.askframe").waitFor();
+  assert.equal(await page.locator("iframe.askframe").count(), 1, "the second answer is still loading");
+  await page.evaluate(() => ((window as any).kept = document.querySelector("iframe.askframe")));
+  release();
+  await page.waitForFunction(() => document.querySelectorAll("iframe.askframe").length === 2, undefined, { timeout: 15000 });
+  assert.equal(await page.evaluate(() => (window as any).kept === document.querySelector("iframe.askframe")), true, "the first answer was replaced");
+});
+
+// Intent: finding ask-watch-after-drop - dropping the split in the Planner ends the bar's wait for its answers.
+test("dropping a proposed split clears the bar's wait", async (t) => {
+  const s = await served(t, 12);
+  const page = await open(s.url);
+  await ask(page, `@web show me one; ${Array.from({ length: 11 }, (_, i) => `job number ${i + 1}`).join("; ")}`);
+  await page.getByRole("button", { name: "Approve split" }).waitFor();
+  await page.waitForFunction(() => /waits for your approval/.test(document.querySelector("#ask-out")?.textContent ?? ""));
+  await page.getByRole("button", { name: "Drop" }).first().click();
+  await page.waitForFunction(() => (document.querySelector("#ask-out")?.textContent ?? "") === "");
+  assert.equal(await page.locator("#ask-out [role=status]").count(), 0);
+});

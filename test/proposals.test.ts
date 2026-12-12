@@ -89,6 +89,21 @@ test("approving an option makes Change jobs even when the Planner labels the req
   assert.deepEqual(kinds, ["change", "change"]);
 });
 
+// Intent: finding planned-proposal-project-lost - a planned Propose job's project is kept, so approving its option builds there with no second routing; any other proposal keeps the project pick.
+test("approving a planned proposal builds in its own project; others still ask", async () => {
+  const { store, d } = setup();
+  store.addProject({ name: "api", repo: fixtureRepo([]).dir, aliases: [], spaces: 2 });
+  const options = (await propose(d, "x").then((id) => store.proposal(id)!.versions[0]));
+  const planned = store.addProposal("A settings page", options, "fake", "api");
+  const r = await approveOption({ ...d, start: () => {} }, planned, 0);
+  assert.equal(r.kind, "started");
+  assert.deepEqual(store.mission((r as { mission: number }).mission)!.jobs.map((j) => j.project), ["api"]);
+  const alone = store.addProposal("A settings page", options, "fake");
+  assert.equal((await approveOption({ ...d, start: () => {} }, alone, 0)).kind, "pick", "a standalone proposal is routed or picked as before");
+  const gone = store.addProposal("A settings page", options, "fake", "removed-project");
+  assert.equal((await approveOption({ ...d, start: () => {} }, gone, 0)).kind, "pick", "an unavailable project is picked again");
+});
+
 // Intent: A47 - a proposal that is ready, new or revised, notifies; the Settings switch turns it off.
 test("notices lists a new proposal and a revised one, and honours the switch", async () => {
   process.env.MUSTER_FAKE_MS = "1";

@@ -181,6 +181,21 @@ test("a follow-up on a page-only answer carries what the page said", async (t) =
   assert.match(goal, /Ask, then plan, then the team works in spaces/, "the figure's label is carried too");
 });
 
+// Intent: finding follow-up-drops-page - a follow-up carries the figures' titles and labels in either quote, a long answer cannot cut them away, and the earlier ask is not an earlier prompt grown by every hop.
+test("a follow-up carries bounded figure meaning and only the original ask", async (t) => {
+  const { store, call, until } = await serving(t);
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: `show the flow\n\nThis follows an earlier job: "${"Q".repeat(50_000)}". Its result was:\nold`, kind: "answer", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  const id = store.tasks(run)[0].id;
+  store.update(id, { status: "done", finished_at: 5, result: "W".repeat(60_000), output: "<svg role='img' aria-label='Ask flows into Plan'><title>Plan feeds Work</title><text>Output</text></svg>" });
+  await call("/api/outputs/follow-up", { id, kind: "answer", text: "and then?" });
+  await until((s) => s.team.length >= 1);
+  const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+  for (const kept of ["Ask flows into Plan", "Plan feeds Work", "Output", "show the flow"]) assert.ok(goal.includes(kept), kept);
+  assert.ok(!goal.includes("QQQQQ"), "the earlier job's grown prompt is not carried again");
+  assert.ok(goal.includes("[Cut here"), "the long answer is cut with a mark");
+  assert.ok(goal.length < 45_000 + 40_000, "bounded");
+});
+
 // Intent: finding output-list-copies-pages - listing a run's tasks never reads their pages; a single task read has it.
 test("tasks(runId) leaves the page out and task(id) keeps it", async (t) => {
   const { store, call, until } = await serving(t);

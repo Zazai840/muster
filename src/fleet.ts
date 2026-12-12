@@ -139,7 +139,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         ac.signal.throwIfAborted();
         const options = readOptions(r.summary);
         if (!options) throw new Error("The agent's options could not be read.");
-        store.finishPropose(t.id, t.goal, options, run.agent, { status: "done", branch: null, result: "Options are ready on Proposals.", cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
+        store.finishPropose(t.id, t.goal, options, run.agent, { status: "done", branch: null, result: "Options are ready on Proposals.", cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() }, t.project);
         store.event(t.id, "done-no-changes");
         return;
       }
@@ -208,10 +208,11 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       // The page leaves the message first, so the report parses and reads as before.
       const { text: said, page: firstPage } = splitOutput(res.summary);
       res = { ...res, summary: said };
-      // Careful repairs rewrite the work after this message. The report and the page are kept as a pair from the last repair whose report reads whole;
-      // a repair that sent no page leaves none, so a superseded page is never shown beside a newer report.
+      // Careful repairs rewrite the work after this message. The report and page belong to the revision that was committed: a repair's pair is adopted only when
+      // its commit changed the branch, whole or not, so a report that was never about the final code is never shown as current and an incomplete one is flagged.
       let page = firstPage;
       let finalReport = res.summary;
+      let repair: { page: string | null; report: string } | null = null;
       let tests = await testChanges(space, base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
@@ -226,14 +227,16 @@ export async function runFleet(o: FleetOptions): Promise<void> {
           build: async (prompt) => {
             const r = await call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior"));
             const split = splitOutput(r.summary);
-            if (parseReport(split.text).state === "ok") {
-              page = split.page;
-              finalReport = split.text;
-            }
+            repair = { page: split.page, report: split.text };
             return { ...r, summary: split.text };
           },
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
-          commit: (m) => sp.commit(branch, m),
+          commit: async (m) => {
+            const changed = await sp.commit(branch, m);
+            if (changed && repair) ({ page, report: finalReport } = repair);
+            repair = null;
+            return changed;
+          },
           gate: runTheGate,
         }));
         ac.signal.throwIfAborted();

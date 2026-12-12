@@ -165,12 +165,14 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!project) throw new Error("That project is no longer in Muster.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
-  // What the person saw: the words and the page's readable text (figure labels included), each once, with a mark when it is cut.
+  // What the person saw, as bounded reference data: the figures' readable meaning and the words each get their own share, so a long answer never cuts the figures away,
+  // and the earlier ask is only the person's own first request, never the earlier job's whole prompt, which would grow with every hop.
   const said = t.result?.trim() ?? "";
   const drawn = plainText(t.output ?? "");
-  const whole = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n");
-  const content = whole.length > FOLLOW_CAP ? `${whole.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : whole;
-  const goal = `${ask}\n\nThis follows an earlier job: "${t.goal}". Its result was:\n${content}`;
+  const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
+  const parts = [drawn && !said.includes(drawn) ? `The page's figures and words:\n${cut(drawn)}` : "", said ? `The written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const earlier = t.goal.split("\n\nThis follows an earlier job:")[0].slice(0, 2000);
+  const goal = `${ask}\n\nThis follows an earlier job: "${earlier}". Its result was:\n${parts}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" } };
   const mission = d.store.addMission(ask, [job], d.agentName);
   d.start(mission);
