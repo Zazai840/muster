@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import type { Agent, AgentResult } from "./agents.ts";
 import type { Kind, Routed, Store } from "./db.ts";
 import { routeLines, type Route } from "./route.ts";
-import { outputFor, readableOf } from "./output.ts";
+import { outputFor, pageAndWords } from "./output.ts";
 import { currentCommit } from "./space.ts";
 
 /** A mission of more than this many jobs shows its split for approval first [A132, A156]. */
@@ -166,7 +166,7 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   // Reference data: the person's original request (carried forward from the first ask, never rebuilt from earlier prompts) and the same bounded readable companion the output shows.
   // Muster cannot render a page with its own stylesheet, so it cannot tell which of its words that sheet hides: they are carried, and the label says some may not have been shown.
   const styled = /<style\b/i.test(t.output ?? "");
-  const { words } = readableOf(t);
+  const words = pageAndWords(t)!.carried;
   const origin = (t.origin ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal).replace(/\s+/g, " ").slice(0, 2000);
   const reference = [origin ? `Original request: ${origin}` : "", words ? `${styled ? "The result, its written answer first and then every word on its page with its figure labels (the page's own styles may hide some of these words)" : "The result: its written answer, then what its page shows"}:\n${words}` : ""].filter(Boolean).join("\n\n");
   const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;

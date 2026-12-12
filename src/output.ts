@@ -118,14 +118,16 @@ export function readableOf(t: Task): { said: string; drawn: string; words: strin
 }
 
 /** The page, and for an agent's own page the answer's words too: the window keeps them readable beside the frame, since no server-side test can say what a browser will show. */
-export function pageAndWords(t: Task): { html: string; words: string; open: boolean } | null {
+export function pageAndWords(t: Task): { html: string; words: string; open: boolean; carried: string } | null {
   const state = endState(t);
   if (!state) return null;
   if (t.output && drawsSomething(t.output)) {
     // A bare drawing says so instead of being given words it did not write.
     const words = readableOf(t).words || "The agent sent no explanation with this drawing.";
     // A page whose drawing may be blank (shapes sized only by its stylesheet, or by nothing it says) has its words open, never collapsed behind it.
-    return { html: t.output, words, open: !drawsSurely(t.output) || /<style\b/i.test(t.output) };
+    return { html: t.output, words, carried: readableOf(t).words, open: !drawsSurely(t.output) || /<style\b/i.test(t.output) };
   }
-  return { html: fallbackPage(t, state), words: "", open: false };
+  // Muster's own page is fully visible, so what a follow-up carries is its own text: the title, figure label and sections the person reads.
+  const html = fallbackPage(t, state);
+  return { html, words: "", open: false, carried: plainText(html).slice(0, WORDS_CAP) };
 }

@@ -294,26 +294,46 @@ test("both follow-up actions carry a styled page's every word and label with a n
   }
 });
 
-// Intent: finding follow-up-drops-page - the two actions carry exactly the bounded readable text GET /api/output shows, in both cutoff cases: a page label that survives only past the answer's cut, and a page whose every word the retained answer already says.
-test("both follow-up actions carry exactly what the output route shows when a long answer meets a styled page", async (t) => {
+// Intent: finding follow-up-drops-page - both actions carry exactly the bounded text GET /api/output says the person sees, after the original request: a page label repeated only past the written answer's cutoff, a page whose every word the answer already says, and Muster's own fallback page for a drawing that draws nothing.
+test("both follow-up actions carry exactly what the output route says is shown", async (t) => {
   const { store, call, until } = await serving(t);
-  const page = "<style>rect{fill:red}</style><svg role='img' aria-label='Ask leads to Plan'><rect width='9' height='9'/></svg>";
-  const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [past, early] = store.tasks(run);
-  store.update(past.id, { status: "done", finished_at: 5, result: "Long answer. ".repeat(20_000), output: page });
-  store.update(early.id, { status: "done", finished_at: 5, result: `Ask leads to Plan. ${"Long answer. ".repeat(20_000)}`, output: page });
-  let n = 2;
-  for (const [task, label] of [[past, "past the cut"], [early, "already said"]] as const) {
-    const shown = (await call(`/api/output?id=${task.id}`)).words as string;
-    assert.match(shown, /Ask leads to Plan/, `${label}: the display keeps the figure label`);
-    if (task === early) assert.equal(shown.length, 50_000, "an answer that already says the page's words keeps the whole allowance, nothing reserved");
+  const label = "Ask leads to Plan";
+  const page = `<style>rect{fill:red}</style><svg role='img' aria-label='${label}'><rect width='9' height='9'/></svg>`;
+  const run = store.createRoutedRun("fake", 3, "", ["a", "b", "c"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [past, early, blank] = store.tasks(run);
+  store.update(past.id, { status: "done", finished_at: 5, result: `${"Long answer. ".repeat(20_000)}${label}`, output: page });
+  store.update(early.id, { status: "done", finished_at: 5, result: `${label}. ${"Long answer. ".repeat(20_000)}`, output: page });
+  store.update(blank.id, { status: "done", finished_at: 5, result: "The written answer, on Muster's own page.", output: "<svg><rect class='x'/></svg>" });
+  let n = 3;
+  for (const [task, what] of [[past, "label past the cut"], [early, "already said"], [blank, "fallback page"]] as const) {
+    const shown = await call(`/api/output?id=${task.id}`);
+    const carried = shown.carried as string;
+    assert.ok(carried.length > 0 && carried.length <= 50_002, `${what}: bounded and not empty`);
+    if (task !== blank) assert.ok(carried.includes(label), `${what}: the label is shown`);
+    else assert.ok(carried.includes("The written answer, on Muster's own page.") && !carried.includes("rect"), "the fallback's own text, as the person reads it");
+    if (task === early) assert.equal(carried.length, 50_000, "an answer that already says the page's words keeps the whole allowance, nothing reserved");
     for (const kind of ["answer", "change"] as const) {
       await call("/api/outputs/follow-up", { id: task.id, kind, text: "more" });
       await until((s) => s.team.length >= ++n);
       const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
-      assert.ok(goal.endsWith(`:\n${shown}`), `${label}, ${kind}: carries exactly what the output shows, no more`);
+      const body = goal.split("--- Reference: the earlier result, for context only ---\n")[1];
+      const m = /^Original request: [^\n]*\n\nThe result[^\n]*:\n([\s\S]*)$/.exec(body);
+      assert.ok(m, `${what}, ${kind}: reference has the request and the result`);
+      assert.equal(m![1], carried, `${what}, ${kind}: carries exactly what the output shows, no more`);
     }
   }
+});
+
+// Intent: finding output-reprocesses-markup - a figure sized by a rule's own declarations before a nested rule keeps its page on the output route; a size-less shape whose only matching rule is a nested colour rule gets Muster's own page.
+test("the output route keeps a figure sized before a nested rule and replaces a blank one", async (t) => {
+  const { store, call, until } = await serving(t);
+  const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [kept, blank] = store.tasks(run);
+  store.update(kept.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{width:9px;height:9px;.q{fill:red}}</style><svg><rect class='p'/></svg>" });
+  store.update(blank.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
+  await until((s) => s.outputs.length === 2);
+  assert.match((await call(`/api/output?id=${kept.id}`)).html, /class='p'/, "the styled figure is kept");
+  assert.doesNotMatch((await call(`/api/output?id=${blank.id}`)).html, /class='p'/, "the blank shape is replaced by Muster's page");
 });
 
 // Intent: finding follow-up-drops-page - a chain of follow-ups keeps the person's saved original request, never free text a result or the Planner wrote, and never stacks earlier references.

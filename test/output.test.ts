@@ -404,6 +404,10 @@ test("reading a deeply nested or huge page stays fast", () => {
   // Rules nested ten thousand deep are read once each, and a nested rule's geometry is credited to its own selector, never to the blocks around it.
   const nest = `<style>${"@media x{".repeat(10_000)}.deep{width:9px}${"}".repeat(10_000)}</style><svg><rect class="deep"/></svg>`;
   assert.equal(drawsSomething(nest), true);
+  // A rule's own declarations count whether they come before or after a nested rule.
+  assert.equal(drawsSomething("<style>.p{width:9px;.q{fill:red}}</style><svg><rect class='p'/></svg>"), true, "geometry before a nested rule");
+  assert.equal(drawsSomething("<style>.p{.q{fill:red}width:9px}</style><svg><rect class='p'/></svg>"), true, "geometry after a nested rule");
+  assert.equal(drawsSomething("<style>.p{.q{width:9px}}</style><svg><rect class='p'/></svg>"), false, "a child's geometry is not the parent's");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });

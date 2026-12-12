@@ -1,34 +1,21 @@
 // The window. The team lives in `muster serve`, a separate process this file starts once and never stops,
 // so closing or quitting the window leaves the team running.
 import { app, BrowserWindow, Notification } from "electron";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { guardFrames } from "./guard.mjs";
 
 const smoke = process.argv.includes("--smoke");
-let child = null;
 if (smoke) {
-  // A launch check touches no account: its own home, its own Electron profile, and a GitHub stand-in inside the service, so no GitHub sign-in is read.
-  // The launcher (electron/smoke.mjs) owns this folder and deletes it once Electron and its helper processes are gone.
+  // The launcher (electron/smoke.mjs) owns the disposable folder, the service and the account-free environment; this window only keeps its Electron profile there.
   const dir = process.env.MUSTER_SMOKE_DIR;
-  if (!dir) { console.error("run the launch check with npm run smoke"); process.exit(1); }
-  process.env.MUSTER_HOME = join(dir, "home");
-  mkdirSync(process.env.MUSTER_HOME);
+  if (!dir || !process.env.MUSTER_SMOKE) { console.error("run the launch check with npm run smoke"); process.exit(1); }
   app.setPath("userData", join(dir, "profile"));
-  // The service reads this and answers as a signed-in "smoke" itself, so no `gh` program runs on any platform.
-  process.env.MUSTER_GITHUB_STANDIN = "1";
-  process.env.MUSTER_SMOKE = "1";
-  // Independent of the service's own code: a real `gh`, were one ever started, finds an empty configuration and no token, so it is signed out and reads no account.
-  mkdirSync(join(dir, "gh-config"));
-  process.env.GH_CONFIG_DIR = join(dir, "gh-config");
-  for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]) delete process.env[k];
 }
 const home = process.env.MUSTER_HOME || join(homedir(), ".muster");
 const root = join(import.meta.dirname, "..");
-// The launch check needs a finished output to look at, in its own disposable home.
-if (smoke && spawnSync("node", [join(root, "electron", "smoke-seed.ts")], { env: process.env, cwd: root }).status !== 0) { console.error("the launch check could not prepare its output"); process.exit(1); }
 const serveFile = join(home, "serve.json");
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -46,13 +33,9 @@ async function alive() {
 async function ensureServe() {
   let s = await alive();
   if (s) return s;
-  // The service outlives the window, except under the launch check, which keeps a handle on it so it can stop it on every way out.
-  child = spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: !smoke, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } });
-  if (!smoke) child.unref();
-  // Ten seconds, and a service that has already exited is not waited for.
-  let gone = false;
-  child.once("exit", () => (gone = true));
-  for (let i = 0; i < 100 && !gone && !(s = existsSync(serveFile) && (await alive())); i++) await sleep(100);
+  // The launch check's service is the launcher's, started before this window and stopped by it; the window never starts or stops one there.
+  if (!smoke) spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } }).unref();
+  for (let i = 0; i < 100 && !(s = existsSync(serveFile) && (await alive())); i++) await sleep(100);
   if (!s) throw new Error("muster serve did not start; is node 24 or newer on the PATH?");
   return s;
 }
@@ -134,21 +117,12 @@ async function checkOutputFrame() {
   if (!urls.length || urls.some((u) => !/^about:(srcdoc|blank)$/.test(u))) throw new Error(`the output frame left its page: ${urls.join(", ")}`);
 }
 
-// Under the launch check every exit stops the service it started and deletes its disposable home and profile; the real app's service lifetime is untouched.
-async function finish(code) {
-  if (smoke) {
-    for (const pid of new Set([child?.pid, svc?.pid])) if (pid) try { process.kill(pid); } catch {}
-    if (child && child.exitCode === null) await Promise.race([new Promise((ok) => child.once("exit", ok)), sleep(3000)]);
-  }
-  app.exit(code);
-}
-
 app.whenReady().then(async () => {
   // A launch check that cannot start its service fails at once instead of waiting.
   try { svc = await ensureServe(); } catch (e) {
     if (!smoke) throw e;
     console.error(String(e));
-    return finish(1);
+    return app.exit(1);
   }
   openWindow();
   if (smoke) {
@@ -159,14 +133,14 @@ app.whenReady().then(async () => {
         if (h === "Inbox") {
           await checkOutputFrame();
           console.log("SMOKE OK: window shows Inbox and a sealed Output frame that cannot leave its page");
-          return finish(0);
+          return app.exit(0);
         }
         await sleep(200);
       }
       throw new Error("the window never showed the Inbox");
     } catch (e) {
       console.error(String(e));
-      return finish(1);
+      return app.exit(1);
     }
   }
   listen();
