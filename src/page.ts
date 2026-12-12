@@ -129,7 +129,7 @@ function rulesOf(html: string): Rules | null {
     const open: { sel: string; geo: boolean }[] = [];
     let chunk = 0;
     // An attribute selector credits only a shape carrying that attribute, with the value when it is a plain `=`.
-    const name = (sel: string) => { for (const t of sel.matchAll(/\[\s*([\w:-]+)(?:"[^"]*"|'[^']*'|[^\]"'])*\]?|([.#]?)([\w-]+)|\*/g)) { if (t[1]) { const k = t[1].toLowerCase(), v = /^\[\s*[\w:-]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*\]?$/.exec(t[0]), had = r.attrs.get(k); if (!v) r.attrs.set(k, true); else if (had !== true) r.attrs.set(k, (had ?? new Set<string>()).add((v[1] ?? v[2] ?? v[3]).toLowerCase())); } else if (t[3]) r.names.add(`${t[2]}${t[3].toLowerCase()}`); else r.any = true; } };
+    const name = (sel: string) => { for (const t of sel.matchAll(/\[\s*([\w:-]+)(?:"[^"]*"|'[^']*'|[^\]"'])*\]?|([.#]?)([\w-]+)|\*/g)) { if (t[1]) { const k = t[1], v = /^\[\s*[\w:-]+\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*\]?$/.exec(t[0]), had = r.attrs.get(k); if (!v) r.attrs.set(k, true); else if (had !== true) { const w = v[1] ?? v[2] ?? v[3]; if (w.includes("\\")) r.attrs.set(k, true); else r.attrs.set(k, (had ?? new Set<string>()).add(w)); } } else if (t[3]) r.names.add(`${t[2]}${t[3].toLowerCase()}`); else r.any = true; } };
     for (let i = 0; i < css.length; i++) {
       const c = css.charCodeAt(i);
       if (c === 123) {
@@ -161,7 +161,7 @@ function selects(r: Rules, tag: string, attrs: string): boolean {
   if (r.any || r.names.has(tag)) return true;
   const id = attr(attrs, "id");
   // Names are read from the attribute list itself, so a word inside another attribute's value is not an attribute.
-  if (r.attrs.size) for (const m of attrs.matchAll(/([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) { const want = r.attrs.get(m[1].toLowerCase()); if (want === true || want?.has((m[2] ?? m[3] ?? m[4] ?? "").toLowerCase())) return true; }
+  if (r.attrs.size) for (const m of attrs.matchAll(/([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) { const want = r.attrs.get(m[1].toLowerCase()), val = m[2] ?? m[3] ?? m[4] ?? ""; if (want === true || (want && (want.has(val) || val.includes("&")))) return true; }
   return (!!id && r.names.has(`#${id}`)) || attr(attrs, "class").split(/\s+/).some((c) => c && r.names.has(`.${c}`));
 }
 
