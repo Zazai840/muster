@@ -81,6 +81,8 @@ export interface Task {
   output: string | null;
   /** 1 once the person pressed Got it on this job's output. */
   seen: number;
+  /** The proposal a Propose job made, so its output can open those exact options. */
+  proposal: number | null;
 }
 
 /** A goal split into jobs. `proposed` waits for the person to approve the split; `started` has a run. */
@@ -169,6 +171,7 @@ export class Store {
     for (const c of ["project", "base", "route", "space"]) if (!cols.includes(c)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${c} TEXT`);
     if (!cols.includes("session")) this.db.exec("ALTER TABLE tasks ADD COLUMN session TEXT; ALTER TABLE tasks ADD COLUMN parent INTEGER; ALTER TABLE tasks ADD COLUMN merging TEXT");
     if (!cols.includes("kind")) this.db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'change'; ALTER TABLE tasks ADD COLUMN output TEXT; ALTER TABLE tasks ADD COLUMN seen INTEGER NOT NULL DEFAULT 0");
+    if (!cols.includes("proposal")) this.db.exec("ALTER TABLE tasks ADD COLUMN proposal INTEGER");
     if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
   }
 
@@ -220,6 +223,20 @@ export class Store {
     const now = Date.now();
     const r = this.db.prepare("INSERT INTO proposals (goal, state, versions, agent, created_at, updated_at) VALUES (?,'ready',?,?,?,?)").run(goal, JSON.stringify([options]), agent, now, now);
     return Number(r.lastInsertRowid);
+  }
+
+  /** A Propose job ends with its proposal and its link to it saved together, so a crash cannot leave one without the other. */
+  finishPropose(taskId: number, goal: string, options: Proposal["versions"][number], agent: string, fields: Partial<Task>): number {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const id = this.addProposal(goal, options, agent);
+      this.update(taskId, { ...fields, proposal: id });
+      this.db.exec("COMMIT");
+      return id;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   proposals(): Proposal[] {

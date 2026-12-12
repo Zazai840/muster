@@ -1,5 +1,5 @@
 import { Store, type Run, type Task } from "./db.ts";
-import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
+import { AGENTS, AgentError, READ_ONLY_AGENTS, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { sharedProvider, deleteBranch, fileAtCommit, git, type Space, type SpaceProvider } from "./space.ts";
 import { BAR, type Role, buildAnswerPrompt, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
@@ -139,13 +139,14 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         ac.signal.throwIfAborted();
         const options = readOptions(r.summary);
         if (!options) throw new Error("The agent's options could not be read.");
-        store.addProposal(t.goal, options, run.agent);
-        store.update(t.id, { status: "done", branch: null, result: "Options are ready on Proposals.", cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
+        store.finishPropose(t.id, t.goal, options, run.agent, { status: "done", branch: null, result: "Options are ready on Proposals.", cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
         store.event(t.id, "done-no-changes");
         return;
       }
 
       if (t.kind === "answer") {
+        // Fail closed: an agent that cannot be held to read-only never starts an Answer.
+        if (!READ_ONLY_AGENTS.includes(run.agent)) throw new Error(`${run.agent} cannot be kept read-only yet, so it does not run Answer jobs. Use Claude or Codex for this team.`);
         // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
         space = await provider.create(t.id, base, "-answer");
         const dir = space.path;
@@ -207,8 +208,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       // The page leaves the message first, so the report parses and reads as before.
       const { text: said, page: firstPage } = splitOutput(res.summary);
       res = { ...res, summary: said };
-      // Careful repairs rewrite the work after this message; the page shown is the newest one, and none when the last repair sent none.
+      // Careful repairs rewrite the work after this message. The report and the page are kept as a pair from the last repair whose report reads whole;
+      // a repair that sent no page leaves none, so a superseded page is never shown beside a newer report.
       let page = firstPage;
+      let finalReport = res.summary;
       let tests = await testChanges(space, base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
@@ -223,7 +226,10 @@ export async function runFleet(o: FleetOptions): Promise<void> {
           build: async (prompt) => {
             const r = await call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior"));
             const split = splitOutput(r.summary);
-            page = split.page;
+            if (parseReport(split.text).state === "ok") {
+              page = split.page;
+              finalReport = split.text;
+            }
             return { ...r, summary: split.text };
           },
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
@@ -247,6 +253,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       ac.signal.throwIfAborted();
       const facts: Facts = { gate, tests, heldOut, report, ...(review && { review }) };
       const stopped = review && review.state !== "passed";
+      res = { ...res, summary: finalReport };
+      facts.report = parseReport(finalReport);
       store.update(t.id, {
         status: review?.state === "failed" ? "failed" : stopped ? "needs-you" : "done",
         error: review?.state === "failed" ? `review: ${review.reason}` : null,

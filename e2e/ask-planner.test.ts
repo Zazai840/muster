@@ -68,7 +68,7 @@ test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   await page.locator("#ask-out a").waitFor();
   assert.equal(await page.evaluate(() => location.hash), "", "an answer keeps the person where they are");
   await page.locator("iframe.askframe").waitFor();
-  assert.equal(await page.frameLocator("iframe.askframe").locator("h1").innerText(), "How it reads", "the answer is drawn under the bar, not only linked");
+  assert.equal(await page.frameLocator("iframe.askframe").locator("h1").innerText(), "How Muster works", "the answer is drawn under the bar, not only linked");
   await shot(page, "ask-output-ready-1280-dark");
   await page.locator("#ask-out a").click();
   const frame = page.locator("iframe.outframe");
@@ -76,7 +76,7 @@ test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   assert.equal(await frame.getAttribute("sandbox"), "");
   const doc = page.frameLocator("iframe.outframe");
   await doc.locator("svg").first().waitFor();
-  assert.equal(await doc.locator("h1").innerText(), "How it reads");
+  assert.equal(await doc.locator("h1").innerText(), "How Muster works");
   assert.equal(await page.locator("#n-outputs").innerText(), "1");
   await shot(page, "outputs-page-1280-dark");
   await page.getByRole("button", { name: "Got it" }).click();
@@ -206,9 +206,10 @@ test("a link in an output page does not navigate the frame", async (t) => {
   await page.locator("#ask-out a").waitFor();
   const requests: string[] = [];
   page.on("request", (r) => { if (r.url().startsWith("http://127.0.0.1:9")) requests.push(r.url()); });
-  const frame = await hostile(s, page, `<p id="p">hostile</p><a id="l" href="http://127.0.0.1:9/x">go</a><svg viewBox="0 0 20 20" width="40"><a id="sl" href="http://127.0.0.1:9/y"><rect id="r" width="20" height="20"/></a></svg><form action="http://127.0.0.1:9/z"><button id="b">send</button></form><img src="http://127.0.0.1:9/i.png"><meta http-equiv="refresh" content="0;url=http://127.0.0.1:9/m">`);
+  const frame = await hostile(s, page, `<p id="p">hostile</p><a id="l" href="http://127.0.0.1:9/x">go</a><svg viewBox="0 0 20 20" width="40"><a id="sl" href="http://127.0.0.1:9/y"><rect id="r" width="20" height="20"/></a></svg><form action="http://127.0.0.1:9/z"><button id="b">send</button></form><img src="http://127.0.0.1:9/i.png"><meta http-equiv="refresh" content="0;url=http://127.0.0.1:9/m"><template><a href="http://127.0.0.1:9/t">hiddenlink</a></template>`);
   await frame.locator("#p").waitFor();
   assert.equal(await frame.locator("body a, body form, body img[src], body meta").count(), 0, "navigating parts are gone");
+  assert.equal(await frame.evaluate(() => document.body.innerHTML.includes("hiddenlink") || document.querySelectorAll("template").length > 0), false, "no template carries a link past the cleaning");
   await frame.getByText("go", { exact: true }).click();
   await frame.locator("#r").click({ force: true });
   await page.waitForTimeout(300);
@@ -258,4 +259,47 @@ test("a failed page load offers Try again", async (t) => {
   await p2.unroute("**/api/output*");
   await p2.getByRole("button", { name: "Try again" }).click();
   await p2.locator("iframe.outframe").waitFor();
+});
+
+// Intent: finding ask-bar-only-links - every Answer of a mission is drawn under the bar, also when the rest of the mission opens the Planner.
+test("a mixed mission draws its answers under the bar and still opens the Planner", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "@web show me one; show me two; add a limiter");
+  await page.waitForFunction(() => location.hash === "#planner");
+  await page.waitForFunction(() => document.querySelectorAll("iframe.askframe").length === 2, undefined, { timeout: 15000 });
+  assert.equal(await page.locator("#ask-out a").count(), 3, "a link for each output of the mission");
+  for (const f of await page.locator("iframe.askframe").all()) assert.equal(await f.contentFrame()!.locator("h1").innerText(), "How Muster works");
+});
+
+// Intent: finding ask-inline-frame-reloads - a refresh of the team's state leaves the answer under the bar mounted, and a failed load can be retried there.
+test("the answer under the bar stays mounted through a refresh and can retry a failed load", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await page.route("**/api/output*", (r) => r.abort());
+  await ask(page, "show me how web works");
+  await page.getByRole("button", { name: "Try again" }).waitFor();
+  await page.unroute("**/api/output*");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.locator("iframe.askframe").waitFor();
+  await page.evaluate(() => ((window as any).kept = document.querySelector("iframe.askframe")));
+  const id = (await (await fetch(`http://127.0.0.1:${s.port}/api/state`, { headers: { cookie: `muster=${s.token}` } })).json()).outputs[0].id;
+  await page.evaluate((i) => fetch("/api/outputs/seen", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: i }) }), id);
+  await page.waitForFunction(() => document.querySelector("#n-outputs")?.textContent === "");
+  assert.equal(await page.evaluate(() => (window as any).kept === document.querySelector("iframe.askframe")), true, "the answer was reloaded by a refresh");
+});
+
+// Intent: finding planned-proposal-output-unlinked - a Propose job's output opens that job's own options on Proposals.
+test("a Propose output opens its own options", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "@web propose a settings page; add a limiter");
+  await page.waitForFunction(() => location.hash === "#planner");
+  await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((st) => st.outputs.some((o: any) => o.kind === "propose")), undefined, { timeout: 15000 });
+  await page.evaluate(() => (location.hash = "#outputs"));
+  await page.locator("[data-okey]").first().waitFor();
+  await page.locator("[data-okey]", { hasText: "Propose" }).first().click();
+  await page.getByRole("button", { name: "Open the options" }).click();
+  await page.waitForFunction(() => location.hash === "#proposals");
+  assert.match(await page.locator("main").innerText(), /settings page/);
 });

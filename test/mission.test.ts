@@ -176,8 +176,9 @@ test("a follow-up on a page-only answer carries what the page said", async (t) =
   assert.equal(store.task(first)!.result, "");
   await call("/api/outputs/follow-up", { id: first, kind: "answer", text: "and the tests?" });
   const goal = store.tasks(store.runIds()[1])[0].goal;
-  assert.match(goal, /How it reads/);
-  assert.match(goal, /The agent read the project to answer/);
+  assert.match(goal, /How Muster works/);
+  assert.match(goal, /Every job ends in one output/);
+  assert.match(goal, /Ask, then plan, then the team works in spaces/, "the figure's label is carried too");
 });
 
 // Intent: finding output-list-copies-pages - listing a run's tasks never reads their pages; a single task read has it.
@@ -186,7 +187,7 @@ test("tasks(runId) leaves the page out and task(id) keeps it", async (t) => {
   await call("/api/ask", { text: "show me how web works" });
   const id = (await until((s) => s.outputs.length === 1)).outputs[0].id;
   assert.equal(store.tasks(store.task(id)!.run_id)[0].output, null);
-  assert.match(store.task(id)!.output!, /How it reads/);
+  assert.match(store.task(id)!.output!, /How Muster works/);
 });
 
 // Intent: A135, A171 - when Muster cannot tell the project, it asks before anything starts; a pick starts the whole request.

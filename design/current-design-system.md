@@ -107,7 +107,7 @@ Built on `main`. Two regions: a sidebar on the left and the page on the right.
 - The page (`main`) fills the rest. It has padding 16 px and a 12 px gap between the heading, banner and content.
 - The app opens on **Inbox** (`#inbox` is the default hash). Each screen is a hash route: `#inbox`, `#team`, `#settings`.
 
-**Not in the sidebar yet:** Code. Proposals and Outputs sit between Inbox and Team (`#proposals`, `#outputs`); `design/screens/` has the current rules. The design (`DESIGN.md`) puts them between Inbox and Team, in this order: Inbox, Proposals, Team, Spaces, Code, Planner, with Settings last. The Ask bar (⌘K) sits on every screen in the design; it is not built.
+**Not in the sidebar yet:** Code. Proposals and Outputs sit between Inbox and Team (`#proposals`, `#outputs`); `design/screens/` has the current rules. `DESIGN.md` has the full sidebar order and `design/screens/ask-bar.md` the Ask bar (⌘K), which sits on every screen and is built; its Answers draw under it.
 
 ---
 

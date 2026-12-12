@@ -17,46 +17,82 @@ const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 
 const task = (over: Partial<Task>): Task => ({
   id: 1, run_id: 1, goal: "add a limiter", level: "default", facts: null, status: "pending", branch: null, attempt: 1, cost_usd: null, input_tokens: null, output_tokens: null,
   result: null, error: null, agent_pid: null, agent_started: null, kill_requested: 0, project: "web", base: null, route: null, space: null, verdict: null, decided_at: null,
-  session: null, parent: null, merging: null, started_at: 1, finished_at: null, kind: "change", output: null, seen: 0, ...over,
+  session: null, parent: null, merging: null, started_at: 1, finished_at: null, kind: "change", output: null, seen: 0, proposal: null, ...over,
 });
 
-// Intent: the goal - "a bounded check covers every job end state yielding exactly one output".
-test("every way a job can end has one output with a page that draws something; a job still going has none", () => {
-  const statuses: Status[] = ["pending", "running", "done", "needs-you", "failed", "killed"];
-  const kinds: Kind[] = ["answer", "change", "propose"];
-  const verdicts: Task["verdict"][] = [null, "merged", "dropped", "sent-back"];
-  // Pages an agent might send: empty, blank, a wrapper that draws nothing, and two that draw.
+const BAD_GATE = JSON.stringify({ ...JSON.parse(FACTS), gate: { state: "failed", tail: "# fail 2" } });
+const BAD_HELD = JSON.stringify({ ...JSON.parse(FACTS), heldOut: { state: "failed", rate: 0.5, bar: 0.9, rounds: 3 } });
+const NO_REPORT = JSON.stringify({ ...JSON.parse(FACTS), report: { state: "incomplete", title: "feat: x", missing: ["Risk"] } });
+const RETURNED = JSON.stringify({ ...JSON.parse(FACTS), returned: "the merge went nowhere" });
+
+// Intent: the goal - "a bounded check covers every job end state yielding exactly one output". Each situation lists the state a person must see, typed here, not derived from the code.
+test("every situation a job can end in has one output with a page that draws something, in the state a person must see", () => {
+  const situations: [string, Partial<Task>, EndState | null][] = [
+    ["still waiting for a project", { status: "pending" }, null],
+    ["agent working", { status: "running" }, null],
+    ["flagged by an agent but not yet finished", { status: "needs-you", finished_at: null }, null],
+    ["an answer, done", { status: "done", kind: "answer", finished_at: 5 }, "done"],
+    ["a proposal, done", { status: "done", kind: "propose", finished_at: 5 }, "done"],
+    ["a change with proof", { status: "done", finished_at: 5, facts: FACTS }, "done"],
+    ["a change whose checks fail", { status: "done", finished_at: 5, facts: BAD_GATE }, "needs-you"],
+    ["a change whose held-out tests fall short", { status: "done", finished_at: 5, facts: BAD_HELD }, "needs-you"],
+    ["a change with an incomplete report", { status: "done", finished_at: 5, facts: NO_REPORT }, "needs-you"],
+    ["a change whose merge went nowhere", { status: "done", finished_at: 5, facts: RETURNED }, "needs-you"],
+    ["flagged by an agent after working", { status: "needs-you", finished_at: 5, facts: FACTS }, "needs-you"],
+    ["failed", { status: "failed", finished_at: 5, error: "boom" }, "failed"],
+    ["stopped", { status: "killed", finished_at: 5 }, "stopped"],
+  ];
+  // Pages an agent might send: nothing, blanks, wrappers that draw nothing (also words only inside what the window removes), and two that draw.
   const drawn = ["<svg><rect width='4' height='4'/></svg>", "<p>words</p>"];
-  const pages = [null, "", "   ", "<svg></svg>", "<div><svg viewBox='0 0 4 4'></svg></div>", ...drawn];
-  let ended = 0, going = 0;
-  for (const status of statuses)
-    for (const kind of kinds)
-      for (const finished_at of [null, 5])
-        for (const output of pages)
-          for (const verdict of verdicts)
-            for (const facts of [null, FACTS])
-              for (const result of [null, "It reads the project and draws it."])
-                for (const error of [null, "boom"]) {
-                  const t = task({ status, kind, finished_at, output, verdict, facts, result, error });
-                  const label = JSON.stringify({ status, kind, finished_at, output, verdict, facts: !!facts, result: !!result, error });
-                  // Typed from the rule: a job has ended when it is done, failed or stopped, or an agent flagged it after working.
-                  const over = status === "done" || status === "failed" || status === "killed" || (status === "needs-you" && finished_at !== null);
-                  const o = outputFor(t), page = pageFor(t);
-                  if (!over) {
-                    assert.deepEqual([o, page], [null, null], label);
-                    going++;
-                    continue;
-                  }
-                  ended++;
-                  assert.equal(o?.id, 1, label);
-                  // What a person sees: the agent's page when it holds a shape or words, else Muster's page, which always has a title and a track.
-                  if (output !== null && drawn.includes(output)) assert.equal(page, output, label);
-                  else assert.ok(page!.startsWith("<h1>") && page!.includes("<svg"), label);
-                  // A failure or a stop is said by Muster above the page, whatever the page looks like.
-                  assert.equal(o!.note !== null, status !== "done", label);
-                }
-  assert.equal(ended + going, 6 * 3 * 2 * 7 * 4 * 2 * 2 * 2);
-  assert.ok(ended > 0 && going > 0);
+  const pages = [null, "", "   ", "<svg></svg>", "<div><svg viewBox='0 0 4 4'></svg></div>", "<template><p>hidden words</p></template>", "<a href='http://x'></a>", ...drawn];
+  let n = 0;
+  for (const [name, over, expected] of situations)
+    for (const kind of ["answer", "change", "propose"] as Kind[])
+      for (const output of pages)
+        for (const result of [null, "It reads the project and draws it."])
+          for (const verdict of [null, "merged", "dropped", "sent-back"] as Task["verdict"][]) {
+            // A flag shown from facts only means something for a change; an answer or a proposal carries none.
+            const t = task({ kind, output, result, verdict, ...over, ...(over.kind && { kind: over.kind }) });
+            const label = `${name} / ${kind} / ${JSON.stringify(output)} / ${result ? "words" : "no words"} / ${verdict}`;
+            const o = outputFor(t), page = pageFor(t);
+            n++;
+            if (expected === null) { assert.deepEqual([o, page], [null, null], label); continue; }
+            const want = t.kind === "change" || expected !== "needs-you" || over.status === "needs-you" ? expected : "done";
+            assert.equal(o?.id, 1, label);
+            assert.equal(o!.state, want, label);
+            // The agent's page when it holds a shape or words; otherwise Muster's, which always has a title and a track.
+            if (output !== null && drawn.includes(output)) assert.equal(page, output, label);
+            else assert.ok(page!.startsWith("<h1>") && page!.includes("<svg"), label);
+            // Muster's own word on how the job ended is there for everything but a plain success.
+            assert.equal(o!.note !== null, want !== "done", label);
+          }
+  assert.ok(n > 1000);
+});
+
+// Intent: finding page-can-omit-answer - an answer with no words and no page is not called answered, and a wild numeric entity cannot crash the page.
+test("an answer that delivered nothing says so, and odd entities read safely", () => {
+  const page = pageFor(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: null }))!;
+  assert.match(page, /No answer/);
+  assert.doesNotMatch(page, /Answered/);
+  assert.match(page, /without giving an answer/);
+  assert.doesNotThrow(() => splitOutput("<muster-output><p>a &#99999999999; b &#xD800; &#65;</p></muster-output>"));
+  assert.equal(splitOutput("<muster-output><p>a &#99999999999; &#65;</p></muster-output>").page, "<p>a &#99999999999; &#65;</p>");
+  // Words only inside what the window removes are not a page: the answer's own words stay in the text.
+  assert.deepEqual(splitOutput("<muster-output><template><p>hidden</p></template></muster-output>\nAnswer: 4"), { text: "Answer: 4", page: null });
+});
+
+// Intent: finding output-flag-disagrees-with-inbox - a done Change the Inbox flags shows as needing the person, with the Inbox's own reason.
+test("a flagged Change shows the Inbox's reason on its output", () => {
+  const o = outputFor(task({ status: "done", finished_at: 5, facts: BAD_GATE }))!;
+  assert.deepEqual([o.state, o.note], ["needs-you", "Flagged: the checks fail."]);
+  assert.match(pageFor(task({ status: "done", finished_at: 5, facts: BAD_GATE }))!, /Needs you/);
+});
+
+// Intent: finding careful-output-stale - the fallback page keeps the report's Why, What changed, Before and After.
+test("a Change's fallback page keeps the report's four parts", () => {
+  const result = "Title: feat: x\n## Intent\nPeople asked.\n## What changed\nAdds f.\n## Before\nNothing.\n## Verified\nRan the gate.\n## Risk\nlow\n## Not done\nnothing";
+  const page = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result }))!;
+  for (const [head, said] of [["Why", "People asked."], ["What changed", "Adds f."], ["Before", "Nothing."], ["After", "Ran the gate."]]) assert.match(page, new RegExp(`<h2>${head}</h2><p>${said.replace(".", "\\.")}</p>`));
 });
 
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
@@ -108,32 +144,34 @@ test("jobs that really end each way through the fleet have exactly one output wi
     assert.ok(/<h1>|<svg/.test(page) && /\w{3}/.test(page.replace(/<[^>]*>/g, "")), goal);
   });
   const page = (i: number) => pageFor(store.task(ids[i])!)!;
-  assert.match(page(2), /How it reads/, "the agent's own page");
-  assert.match(page(3), /How it reads/, "a page with no words outside it");
+  assert.match(page(2), /How Muster works/, "the agent's own page");
+  assert.match(page(3), /How Muster works/, "a page with no words outside it");
   assert.match(page(5), /read-only space/, "a failed answer says why in its page");
   // Nothing an answer did reaches the project, and no answer leaves a branch.
   assert.equal(readFileSync(join(fx.dir, "README.md"), "utf8"), "fixture\n");
   assert.deepEqual(fx.branches().filter((b) => [2, 3, 4, 5, 6, 7].some((i) => b.includes(`-t${ids[i]}`))), []);
   assert.equal(store.proposals().length, 1);
   assert.equal(store.task(ids[8])!.result, "Options are ready on Proposals.");
+  // The Propose job's output opens its own options.
+  assert.equal(outputs.find((x) => x.id === ids[8])!.proposal, store.proposals()[0].id);
   store.close();
 });
 
 // Intent: finding careful-output-stale - a Careful job shows the page of its last repair, never the superseded first one, and Muster's own note says it still needs the person.
-for (const [name, fixPage, expected] of [["the repair's page", "<h1>Second</h1><p>repaired</p>", /Second/], ["no stale page when the repair sent none", "", /<h1>feat: add a thing<\/h1>/]] as const)
+for (const [name, fixPage, expected] of [["the repair's page", "<h1>Second</h1><p>repaired</p>", /Second/], ["no stale page when the repair sent none", "", /<h1>feat: add a thing 2<\/h1>/]] as const)
   test(`a Careful job's output follows its repairs: ${name}`, async () => {
     const fx = fixtureRepo([]);
     const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
     const base = await currentCommit(fx.dir);
     let builds = 0;
-    const report = "Title: feat: add a thing\n## Intent\nwhy\n## What changed\nit\n## Verified\nran\n## Risk\nlow\n## Not done\nnothing";
+    const report = (n: number) => `Title: feat: add a thing ${n}\n## Intent\nwhy ${n}\n## What changed\nit ${n}\n## Verified\nran ${n}\n## Risk\nlow\n## Not done\nnothing`;
     const agent: Agent = async (c) => {
       const usage = { costUsd: 0, inputTokens: 1, outputTokens: 1 };
       if (c.role === "review") return { summary: builds > 1 ? "Verdict: pass" : "Verdict: changes\n- [auto-fix] tidy it", ...usage };
       if (c.role !== "code") return fakeAgent(c);
       builds++;
       writeFileSync(join(c.cwd, `f${builds}.txt`), "x\n");
-      return { summary: builds === 1 ? `<muster-output><h1>First</h1><p>before repair</p></muster-output>\n${report}` : `${fixPage ? `<muster-output>${fixPage}</muster-output>\n` : ""}${report}`, ...usage };
+      return { summary: builds === 1 ? `<muster-output><h1>First</h1><p>before repair</p></muster-output>\n${report(1)}` : `${fixPage ? `<muster-output>${fixPage}</muster-output>\n` : ""}${report(2)}`, ...usage };
     };
     const run = store.createRoutedRun("fake", 1, base, [{ goal: "add a thing", kind: "change", level: "careful", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
     await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } } });
@@ -141,6 +179,10 @@ for (const [name, fixPage, expected] of [["the repair's page", "<h1>Second</h1><
     assert.ok(builds >= 2, "the review sent a repair back");
     assert.match(pageFor(store.task(t.id)!)!, expected);
     assert.doesNotMatch(pageFor(store.task(t.id)!)!, /First/);
+    // Inbox, follow-ups and the fallback all read the final report, not the first one.
+    assert.match(store.task(t.id)!.result!, /ran 2/);
+    assert.doesNotMatch(store.task(t.id)!.result!, /ran 1/);
+    assert.equal(JSON.parse(store.task(t.id)!.facts!).report.title, "feat: add a thing 2");
     assert.equal(outputFor(t)!.state, "needs-you");
     assert.match(outputFor(t)!.note!, /Flagged/);
     store.close();
@@ -174,4 +216,49 @@ test("splitOutput takes the page out of a message and refuses an oversized one",
 // Intent: the goal - every agent prompt that builds ends with the output brief, before the report.
 test("a build prompt carries the output brief", () => {
   assert.ok(buildPrompt({ brief: "add a limiter", level: "default", heldOut: false }).includes(OUTPUT_BRIEF));
+});
+
+// Intent: finding answer-space-not-read-only - the write is refused inside the agent, before it returns, not only found afterwards.
+test("an Answer agent's own write is refused while it runs", { skip: process.platform === "win32" }, async () => {
+  const fx = fixtureRepo([], { ".gitignore": "*.log\n" });
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  const seen: string[] = [];
+  const agent: Agent = async (c) => {
+    if (c.role !== "answer") return fakeAgent(c);
+    for (const f of ["README.md", "new.txt", "x.log"]) {
+      try { writeFileSync(join(c.cwd, f), "changed\n"); seen.push(`${f}: written`); } catch (e) { seen.push(`${f}: ${(e as NodeJS.ErrnoException).code}`); }
+    }
+    return { summary: "<muster-output><p>Nothing changed.</p></muster-output>", costUsd: 0, inputTokens: 1, outputTokens: 1 };
+  };
+  const run = store.createRoutedRun("fake", 1, base, [{ goal: "show me", kind: "answer", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } } });
+  assert.deepEqual(seen, ["README.md: EACCES", "new.txt: EACCES", "x.log: EACCES"]);
+  assert.equal(store.tasks(run)[0].status, "done", "an agent that only tried and was refused still answers");
+  store.close();
+});
+
+// Intent: finding answer-space-not-read-only - an agent that cannot be held read-only never runs an Answer job; it fails closed with an output that says so.
+test("an Answer job on an agent that cannot be kept read-only never starts it", async () => {
+  const fx = fixtureRepo([]);
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  let calls = 0;
+  const agent: Agent = async () => (calls++, { summary: "x", costUsd: 0, inputTokens: 1, outputTokens: 1 });
+  const run = store.createRoutedRun("gemini", 1, base, [{ goal: "show me", kind: "answer", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } } });
+  const t = store.tasks(run)[0];
+  assert.equal(calls, 0);
+  assert.equal(t.status, "failed");
+  assert.match(outputFor(t)!.note!, /gemini cannot be kept read-only/);
+  store.close();
+});
+
+// Intent: finding output-frame-network - the window refuses every child-frame navigation except a frame's own page.
+test("the window's frame guard lets the main frame and a frame's own page through and refuses the web", async () => {
+  const { allowFrameNavigation } = await import("../electron/guard.mjs");
+  assert.equal(allowFrameNavigation({ url: "http://127.0.0.1:1/", isMainFrame: true }), true);
+  assert.equal(allowFrameNavigation({ url: "about:srcdoc", isMainFrame: false }), true);
+  assert.equal(allowFrameNavigation({ url: "about:blank", isMainFrame: false }), true);
+  for (const url of ["https://example.com/", "http://127.0.0.1:1/api/state", "data:text/html,x", "file:///etc/passwd", "about:srcdoc#x"]) assert.equal(allowFrameNavigation({ url, isMainFrame: false }), false, url);
 });

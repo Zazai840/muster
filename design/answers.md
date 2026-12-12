@@ -1143,7 +1143,7 @@ builder's calls, not asked, each open in design/screens/outputs.md:
 - Buttons: Got it is the one main button; Ask a follow-up (an Answer job in the same project, words typed first, as Send back asks for a note) and Save as a doc (a Change job; Answer outputs that finished only) are glass.
 - Notes on a page's elements and Send notes, drawn on the plan card's mock-up, are not built: the sealed frame gives Muster no reach into the page. Ask a follow-up carries the person's words back instead.
 - States: empty "No outputs yet. Ask the bar something."; loading, error and offline use the Inbox's handling [A138]; a job that failed, was stopped or needs you has a page Muster writes (a three-step track ending in the state, with cost and time).
-- Ask bar: an Answer mission shows a loading line under the bar, then "<title> is ready on Outputs." with a link; the person stays on their screen. A mission with any Change job still opens the Planner.
+- Ask bar: an Answer shows a loading line under the bar, then the drawn answer in a small frame with a link to each output of its mission; the person stays on their screen. A mission with any other job also opens the Planner, and each of its Answers still shows under the bar.
 - Team's idle view says how many outputs are new instead of hiding them.
 - A Propose job in a plan is a task like the others: it brings options to Proposals and its output says they are ready.
 where: outputs build

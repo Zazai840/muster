@@ -62,7 +62,7 @@
 
 ## Ask a question [A134]
 1. Ask bar: the person types any words; the Planner labels the job Answer, Change or Propose [A185]
-2. Ask bar: for an Answer, a loading line, then "is ready on Outputs" with a link; the page opens on Outputs [A134, A188]
+2. Ask bar: for an Answer, a loading line, then the drawn answer under the bar, one small frame for each Answer of the mission, with a link to every output of the mission on Outputs; a mission with other jobs also opens the Planner [A134, A188]
 3. Outputs: Got it marks it read; Ask a follow-up and Save as a doc start a new job [A188]
 4. An agent's own question to the person goes to the Inbox, not the bar [A153]
 

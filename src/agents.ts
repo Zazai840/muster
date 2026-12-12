@@ -42,6 +42,9 @@ export class AgentError extends Error {
 
 export type Agent = (ctx: AgentCtx) => Promise<AgentResult>;
 
+/** Agents that can be held to read-only: Claude is given only Read, Grep and Glob, Codex a read-only sandbox. Gemini has no such mode, so an Answer job never runs on it. */
+export const READ_ONLY_AGENTS: readonly string[] = ["claude", "codex", "fake"];
+
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     const t = setTimeout(resolve, ms);
@@ -80,7 +83,7 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
       writeFileSync(goal.includes("SNEAKLOG") ? `${cwd}/x.log` : `${cwd}/README.md`, "changed\n");
     }
     if (goal.includes("NOANSWER")) return { summary: "", costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
-    const page = `<muster-output><h1>How it reads</h1><svg viewBox="0 0 260 44" width="100%" role="img" aria-label="Ask, then read, then answer"><rect x="4" y="6" width="70" height="32" rx="6" fill="#2C2C2E"/><text x="39" y="26" text-anchor="middle" fill="#fff">Ask</text><path d="M78 22h24" stroke="#30D158"/><rect x="104" y="6" width="70" height="32" rx="6" fill="#2C2C2E"/><text x="139" y="26" text-anchor="middle" fill="#fff">Read</text><path d="M178 22h24" stroke="#30D158"/><rect x="204" y="6" width="52" height="32" rx="6" fill="#30D158"/><text x="230" y="26" text-anchor="middle" fill="#1C1C1E">Answer</text></svg><p>The agent read the project to answer.</p></muster-output>`;
+    const page = `<muster-output><h1>How Muster works</h1><svg viewBox="0 0 280 44" width="100%" role="img" aria-label="Ask, then plan, then the team works in spaces, then an output"><rect x="2" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="31" y="26" text-anchor="middle" fill="#fff">Ask</text><path d="M62 22h14" stroke="#30D158"/><rect x="78" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="107" y="26" text-anchor="middle" fill="#fff">Plan</text><path d="M138 22h14" stroke="#30D158"/><rect x="154" y="6" width="58" height="32" rx="6" fill="#2C2C2E"/><text x="183" y="26" text-anchor="middle" fill="#fff">Work</text><path d="M214 22h14" stroke="#30D158"/><rect x="220" y="6" width="58" height="32" rx="6" fill="#30D158"/><text x="249" y="26" text-anchor="middle" fill="#1C1C1E">Output</text></svg><p>You ask. The Planner splits it into jobs. The team works on them in spaces. Every job ends in one output you can read here.</p></muster-output>`;
     return { summary: goal.includes("PAGEONLY") ? page : `${page}\nAnswer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
   }
   // Splits the brief at semicolons, so a test names its jobs; a job opening "propose" or a question word is labelled as the Planner would label it.

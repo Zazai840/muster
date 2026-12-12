@@ -11,14 +11,19 @@ const BLOCK = /<muster-output>([\s\S]*?)<\/muster-output>/i;
 export const PAGE_CAP = 200_000;
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const codePoint = (n: number, m: string) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : m);
 
-/** The words of an HTML fragment, scripts and styles dropped, for places that cannot draw a page. */
-export function plainText(html: string): string {
+/** What the window removes from a page before drawing it (app.js `GONE`); words inside these never reach the person, so they never count as the page. */
+const GONE = "script|style|template|iframe|frame|frameset|object|embed|noscript|form|audio|video|portal|head|title|map";
+
+/** The words of an HTML fragment as the person would read them: what the window removes is dropped, and the labels of figures (aria-label, alt, title) are kept. */
+export function plainText(html: string, labels = true): string {
   return html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(new RegExp(`<(${GONE})\\b[\\s\\S]*?</\\1\\s*>`, "gi"), " ")
+    .replace(/<[^>]*?\b(?:aria-label|alt)\s*=\s*"([^"]*)"[^>]*>/gi, (m, l: string) => (labels ? `${m} ${l} ` : m))
     .replace(/<\/(p|div|h[1-6]|li|tr|figcaption|table|ul|ol)>|<br\s*\/?>/gi, "\n\n")
     .replace(/<[^>]*>/g, " ")
-    .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (m, e: string) => (e[0] === "#" ? String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : (ENTITIES[e.toLowerCase()] ?? m)))
+    .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (m, e: string) => (e[0] === "#" ? codePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10), m) : (ENTITIES[e.toLowerCase()] ?? m)))
     .replace(/[ \t\r\f\v]+/g, " ")
     .replace(/ ?\n ?/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -27,7 +32,8 @@ export function plainText(html: string): string {
 
 /** A page draws something when it has words or a shape; an empty svg or a lone wrapper draws nothing. */
 export function drawsSomething(html: string): boolean {
-  return plainText(html) !== "" || /<(rect|circle|ellipse|line|path|polygon|polyline|image|img|table|canvas)\b/i.test(html);
+  const kept = html.replace(new RegExp(`<(${GONE})\\b[\\s\\S]*?</\\1\\s*>`, "gi"), " ");
+  return plainText(html, false) !== "" || /<(rect|circle|ellipse|line|path|polygon|polyline|table|canvas)\b/i.test(kept) || /<(img|image)\b[^>]*\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(kept);
 }
 
 /** Splits an agent's message into its words and its page. A block that is too big or draws nothing is not a page: its words stay in the text. */

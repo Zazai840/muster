@@ -9,6 +9,7 @@ import { currentCommit } from "./space.ts";
 
 /** A mission of more than this many jobs shows its split for approval first [A132, A156]. */
 export const BIG_MISSION = 10;
+const FOLLOW_CAP = 40_000;
 
 export const planPrompt = (goal: string, projects: string[]) =>
   `Split this goal into jobs. Each job is one piece of work for one agent in one project, and the jobs do not wait on each other. Label each job with its kind:
@@ -87,7 +88,7 @@ export type Reply =
   | { kind: "pick"; why: string; projects: string[] }
   /** `answers` counts the mission's Answer jobs: their pages appear on Outputs, and the bar says so. */
   | { kind: "started"; mission: number; answers: number; jobs: number }
-  | { kind: "proposed"; mission: number };
+  | { kind: "proposed"; mission: number; answers: number };
 
 export interface AskDeps {
   store: Store;
@@ -151,7 +152,7 @@ export async function askBar(d: AskDeps, text: string, picked?: string[], opts: 
     jobs.map(async (j, i) => ({ goal: j.goal, level: "default" as const, kind: j.kind as Kind, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, usage: i === 0 ? usage : undefined })),
   );
   const id = store.addMission(goal, tasks, d.agentName);
-  if (tasks.length > BIG_MISSION) return { kind: "proposed", mission: id };
+  if (tasks.length > BIG_MISSION) return { kind: "proposed", mission: id, answers: tasks.filter((t) => t.kind === "answer").length };
   d.start(id);
   return { kind: "started", mission: id, answers: tasks.filter((t) => t.kind === "answer").length, jobs: tasks.length };
 }
@@ -164,8 +165,11 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   if (!project) throw new Error("That project is no longer in Muster.");
   const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
   if (!ask) throw new Error("Say what to ask next.");
-  // A page-only answer has no words of its own: the follow-up gets the page's text.
-  const content = (t.result?.trim() || plainText(t.output ?? "")).slice(0, 20_000);
+  // What the person saw: the words and the page's readable text (figure labels included), each once, with a mark when it is cut.
+  const said = t.result?.trim() ?? "";
+  const drawn = plainText(t.output ?? "");
+  const whole = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n");
+  const content = whole.length > FOLLOW_CAP ? `${whole.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : whole;
   const goal = `${ask}\n\nThis follows an earlier job: "${t.goal}". Its result was:\n${content}`;
   const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" } };
   const mission = d.store.addMission(ask, [job], d.agentName);
