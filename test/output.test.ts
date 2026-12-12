@@ -778,7 +778,12 @@ test("a Codex Answer gets an empty scratch home and the key from the environment
 // write refused by a boundary applied from outside the program, and every other setup stays refused. The boundary is macOS's own sandbox, so these run only there.
 const MAC = { skip: process.platform !== "darwin" && "the kernel boundary is applied on macOS only" };
 const sh = (command: string, args: string[], spawnArgs: any) =>
-  new Promise<number | null>((resolve) => spawnArgs.spawnClaudeCodeProcess({ command, args, cwd: tmpdir(), env: { PATH: "/usr/bin:/bin" }, signal: new AbortController().signal }).on("close", resolve));
+  new Promise<{ code: number | null; stderr: string }>((resolve) => {
+    const child = spawnArgs.spawnClaudeCodeProcess({ command, args, cwd: tmpdir(), env: { PATH: "/usr/bin:/bin" }, signal: new AbortController().signal });
+    let stderr = "";
+    child.stdout?.on("data", (d: Buffer) => (stderr += d));
+    child.on("close", (code: number | null) => resolve({ code, stderr }));
+  });
 
 test("the boundary is seen to refuse a write and allow the scratch folder, and anything that cannot show both is not admitted", MAC, async () => {
   assert.equal(await verifyAnswerBoundary(), true);
@@ -816,7 +821,7 @@ test("an Answer's program cannot reach a service on this computer, though it ask
     const seen: string[] = [];
     const connect = `require("net").connect(${port},"127.0.0.1").on("connect",()=>process.exit(0)).on("error",(e)=>{console.error(e.code);process.exit(3)})`;
     const query = async function* (a: { options: Record<string, any> }) {
-      seen.push(`connect: exit ${await sh(process.execPath, ["-e", connect], a.options)}`);
+      seen.push(`connect: exit ${(await sh(process.execPath, ["-e", connect], a.options)).code}`);
       yield { type: "result", subtype: "success", result: seen.join("\n") };
     };
     const r = await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
@@ -827,22 +832,28 @@ test("an Answer's program cannot reach a service on this computer, though it ask
   }
 });
 
-test("an Answer's program cannot write outside its scratch folder, though it asks to", MAC, async () => {
-  const dir = mkdtempSync(join(tmpdir(), "muster-space-"));
+test("an Answer's program cannot change tracked, ignored or shared Git state, and the kernel says so", MAC, async () => {
+  const fx = fixtureRepo([], { "tracked.txt": "original\n", ".gitignore": "ignored.log\n" });
+  writeFileSync(join(fx.dir, "ignored.log"), "original\n");
+  const targets = ["tracked.txt", "ignored.log", ".git/refs/heads/planted", ".git/config"];
+  const before = new Map(targets.filter((t) => existsSync(join(fx.dir, t))).map((t) => [t, readFileSync(join(fx.dir, t), "utf8")]));
   try {
-    const outside = join(dir, "changed.txt"), seen: string[] = [];
-    // The agent stand-in reaches the real spawn the adapter hands the SDK, and runs a real program through it.
+    const seen: Record<string, { code: number | null; stderr: string }> = {};
+    // The agent stand-in reaches the real spawn the adapter hands the SDK, and runs real programs through it.
     const query = async function* (a: { options: Record<string, any> }) {
-      seen.push(`write outside: exit ${await sh("/bin/sh", ["-c", `echo x > ${outside}`], a.options)}`);
-      seen.push(`write home: exit ${await sh("/bin/sh", ["-c", 'echo x > "$HOME/ok"'], a.options)}`);
-      yield { type: "result", subtype: "success", result: seen.join("\n") };
+      for (const t of targets) seen[t] = await sh("/bin/sh", ["-c", '{ echo planted >> "$1"; } 2>&1', "sh", join(fx.dir, t)], a.options);
+      seen.home = await sh("/bin/sh", ["-c", 'echo x > "$HOME/ok"'], a.options);
+      yield { type: "result", subtype: "success", result: "done" };
     };
-    const r = await claudeAgent(query as any)({ goal: "g", cwd: dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
-    assert.doesNotMatch(r.summary, /write outside: exit 0/);
-    assert.match(r.summary, /write outside: exit [1-9]/);
-    assert.match(r.summary, /write home: exit 0/);
-    assert.equal(existsSync(outside), false, "the refused write left nothing behind");
+    await claudeAgent(query as any)({ goal: "g", cwd: fx.dir, signal: new AbortController().signal, isolated: false, onPid: () => {}, role: "answer" });
+    for (const t of targets) {
+      assert.notEqual(seen[t].code, 0, `${t}: the write was refused`);
+      assert.match(seen[t].stderr, /Operation not permitted/, `${t}: the kernel's own answer`);
+      if (before.has(t)) assert.equal(readFileSync(join(fx.dir, t), "utf8"), before.get(t), `${t} is unchanged`);
+      else assert.equal(existsSync(join(fx.dir, t)), false, `${t} was not created`);
+    }
+    assert.equal(seen.home.code, 0, "the positive control: the Answer's own home takes a write");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(fx.dir, { recursive: true, force: true });
   }
 });

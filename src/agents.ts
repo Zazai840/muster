@@ -182,11 +182,14 @@ const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /**
  * The kernel's own limit on an Answer's program and everything it starts (hooks, servers, shells): it may read, and may write only to the scratch folder and devices.
- * It also cannot connect to this computer's own network or to local sockets, where a service of the person's (Muster's own included) could write for it; DNS keeps its socket.
+ * Its network is limited to HTTPS (port 443) and name lookup: no connection to this computer's own addresses or to local sockets, where a service of the person's
+ * (Muster's own included) could write for it. What it does not cover: macOS system services reached by Mach messages, and any HTTPS host.
  * It holds whatever policy or settings the program loads, because it is applied from outside it. Seatbelt wants real paths, so the folder is resolved first.
+ * Seatbelt applies the last matching rule, so the order below is the meaning.
  */
 export const answerProfile = (scratch: string): string =>
   `(version 1)(allow default)(deny file-write*)(allow file-write* (subpath ${JSON.stringify(realpathSync(scratch))}) (subpath "/dev"))` +
+  `(deny network-outbound)(allow network-outbound (remote tcp "*:443"))` +
   `(deny network-outbound (remote ip "localhost:*"))(deny network-outbound (remote unix-socket))(allow network-outbound (literal "/private/var/run/mDNSResponder"))`;
 
 /** Runs a command under the profile; resolves with its exit code and error output, or a null code when the sandbox program could not start or took too long. */
@@ -209,13 +212,19 @@ const CONNECT = `const c=require("net").connect(+process.argv[1],"127.0.0.1");c.
  */
 export async function verifyAnswerBoundary(platform: NodeJS.Platform = process.platform, exe = SANDBOX_EXEC, profileOf: (scratch: string) => string = answerProfile): Promise<boolean> {
   if (platform !== "darwin" || !existsSync(exe)) return false;
-  const root = mkdtempSync(join(tmpdir(), "muster-boundary-"));
+  let root: string | undefined;
   const listener = createServer((c) => c.end());
   try {
+    root = mkdtempSync(join(tmpdir(), "muster-boundary-"));
     const scratch = join(root, "scratch"), outside = join(root, "outside");
     mkdirSync(scratch);
     mkdirSync(outside);
-    await new Promise<void>((ok) => listener.listen(0, "127.0.0.1", ok));
+    // A listener that cannot start settles as unverified; an unhandled error here would stop the whole service for one Answer.
+    await new Promise<void>((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error("listener did not start")), 5_000);
+      listener.once("error", (e) => (clearTimeout(timer), fail(e)));
+      listener.listen(0, "127.0.0.1", () => (clearTimeout(timer), ok()));
+    });
     const port = String((listener.address() as { port: number }).port);
     const profile = profileOf(scratch), open = "(version 1)(allow default)";
     const node = process.execPath;
@@ -231,9 +240,11 @@ export async function verifyAnswerBoundary(platform: NodeJS.Platform = process.p
       write.code !== null && write.code !== 0 && /Operation not permitted/.test(write.stderr) && !existsSync(join(outside, "f")) &&
       connect.code === 3 && connect.stderr.trim() === "EPERM"
     );
+  } catch {
+    return false;
   } finally {
     listener.close();
-    rmSync(root, { recursive: true, force: true });
+    if (root) rmSync(root, { recursive: true, force: true });
   }
 }
 
