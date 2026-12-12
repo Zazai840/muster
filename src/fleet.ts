@@ -115,7 +115,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       try {
         // An agent never starts once Stop has been pressed, however late in the preparation.
         halt();
-        const r = await who(ctx);
+        const r = await who({ ...ctx, halt });
         spend(r);
         if (ctx.role === "code" && r.session) session = r.session;
         return r;

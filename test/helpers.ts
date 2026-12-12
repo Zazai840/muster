@@ -111,6 +111,11 @@ export function ownCodexHome(): () => string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "muster-test-")));
   for (const k of ["TMPDIR", "TMP", "TEMP"]) process.env[k] = root;
   after(() => rmSync(root, { recursive: true, force: true }));
+  return answerHomeIn(root);
+}
+
+/** The Answer home the adapter would use, checked to be under `root`; it only computes the path, so a wrong target is refused before any directory is made or removed. */
+export function answerHomeIn(root: string): () => string {
   return () => {
     const home = codexAnswerHome();
     assert.ok(home.startsWith(join(root, "muster-codex-answer-")), `the Answer home ${home} is not under this file's own temp directory ${root}`);

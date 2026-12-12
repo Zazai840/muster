@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
 import { answerRefusal, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
-import { ownCodexHome, fixtureRepo } from "./helpers.ts";
+import { ownCodexHome, answerHomeIn, fixtureRepo } from "./helpers.ts";
 import { OUTPUT_BRIEF, outputFor, pageAndWords, readableOf, pageFor, splitOutput, type EndState } from "../src/output.ts";
 import { drawing, drawsSomething, drawsSurely, plainText } from "../src/page.ts";
 import { inbox, section, sendBack } from "../src/inbox.ts";
@@ -295,6 +295,38 @@ test("a Stop saved during the policy read, before any poll, starts no agent", as
   assert.equal(store.task(id)!.status, "killed");
 });
 
+// Intent: finding codex-answer-fixture-break-evidence - a fixture whose Answer home is not inside its own disposable directory is refused before anything is made there.
+test("the Codex fixture guard refuses an Answer home outside its own directory and touches nothing", () => {
+  const elsewhere = mkdtempSync(join(tmpdir(), "muster-guard-"));
+  const here = answerHome();
+  assert.throws(answerHomeIn(elsewhere), /not under this file's own temp directory/);
+  assert.equal(existsSync(here), false, "the check made no directory at the Answer home");
+  assert.deepEqual(readdirSync(elsewhere), [], "nor in the directory it was given");
+  rmSync(elsewhere, { recursive: true, force: true });
+});
+
+// Intent: finding answer-stop-during-admission - a Stop saved while the Claude SDK is starting, after the fleet's last check and before any poll, still stops the program from being spawned.
+test("a Stop saved during Claude's startup prevents the spawn itself", async () => {
+  const fx = fixtureRepo([]);
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  const run = store.createRoutedRun("claude", 1, base, [{ goal: "show how it reads", kind: "answer", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  const [id] = store.tasks(run).map((t) => t.id);
+  const marker = join(mkdtempSync(join(tmpdir(), "muster-spawn-")), "spawned");
+  let refused = "";
+  // The fake SDK is where startup happens: the Stop is saved, then the SDK asks for its program to be spawned, all in one tick, so no poll can have run.
+  const query = (async function* (a: { options: Record<string, any> }) {
+    killTask(store, id);
+    try { a.options.spawnClaudeCodeProcess({ command: "/usr/bin/touch", args: [marker], cwd: fx.dir, env: {}, signal: new AbortController().signal }); } catch (e) { refused = (e as Error).message; }
+    yield* [];
+  }) as any;
+  const resolve = (async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false } })) as any;
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: claudeAgent(query), projects: { web: { repo: fx.dir, spaces: 1, warm: false } }, policy: { claude: [], codex: [], probe: { env: { ANTHROPIC_API_KEY: "k" }, platform: "linux", resolve, enforced: () => true } } });
+  assert.ok(refused, "the spawn was refused");
+  assert.equal(existsSync(marker), false, "the program never started");
+  assert.equal(store.task(id)!.status, "killed");
+});
+
 // Intent: the goal - every end state of a real job, reached through the fleet, yields exactly one output that draws something.
 test("jobs that really end each way through the fleet have exactly one output with a page", async () => {
   const fx = fixtureRepo([], { ".gitignore": "*.log\n" });
@@ -536,6 +568,9 @@ test("reading a deeply nested or huge page stays fast", () => {
     // Intent: finding output-nested-geometry-context - a quoted attribute value with a space is part of one compound, and an ancestor name inside :is() or :where() is not the shape.
     ["<style>[data-role=\"flow box\"]{width:9px;height:9px}</style><svg><rect data-role='flow box'/></svg>", true, false],
     ["<style>.p{&[title=\"a b\"]{width:9px;height:9px}}</style><svg><rect class='p' title='a b'/></svg>", true, false],
+    // Intent: finding output-nested-geometry-context - an attribute selector credits only a shape that carries that attribute.
+    ["<style>[data-role=\"flow box\"]{width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>[data-role]{width:9px;height:9px}</style><svg><rect class='p' data-role/></svg>", true, false],
     ["<style>:is(.p .legend){width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>:where(.legend .p){width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);

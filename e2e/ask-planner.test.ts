@@ -364,6 +364,10 @@ test("opening the words and then an unrelated refresh keep the frame, the disclo
     assert.equal(await page.evaluate((f) => (window as any).kept === document.querySelector(f), `${scope} ${frame}`), true, `${scope}: the frame was replaced by a refresh`);
     assert.equal(await page.locator(`${scope} details.words`).first().getAttribute("open"), "", `${scope}: the words stay open`);
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), "SUMMARY", `${scope}: the focus stays on the disclosure`);
+    // Intent: finding output-frame-reloads-after-disclosure - a refresh that lands before the browser has reported a toggle must not put the old state back.
+    const closedAtOnce = await page.evaluate((sc) => { const d = document.querySelector(`${sc} details.words`) as HTMLDetailsElement; d.open = false; render(); return d.open; }, scope);
+    assert.equal(closedAtOnce, false, `${scope}: a repaint before the toggle event reopened the disclosure`);
+    await page.waitForFunction((sc) => Object.entries(S.out.open).some(([k, v]) => k.endsWith(sc === "#ask-out" ? "#askframe" : "#outframe") && v === false), scope);
   }
 });
 
@@ -545,7 +549,7 @@ test("a styled figure is drawn at its stylesheet's size, with readable words, un
 
 // Intent: finding page-can-omit-answer - an element selector in the page's stylesheet sizes a bare figure (kept, drawn at that size), and a stylesheet that cannot reach the only shape leaves a known blank (replaced), on the bar and on Outputs.
 // Intent: finding output-nested-geometry-context - a quoted attribute value holding a space still sizes its shape (drawn), and a name in an ancestor position inside :is() does not (replaced).
-for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false], ["ATTRSTYLE", true], ["ANCESTORIS", false]] as const) {
+for (const [word, drawn] of [["ELEMSTYLE", true], ["UNRELATED", false], ["ATTRSTYLE", true], ["ATTROTHER", false], ["ANCESTORIS", false]] as const) {
   test(`a stylesheet ${drawn ? "that reaches" : "that cannot reach"} the figure: ${drawn ? "drawn at its size" : "replaced by the written answer"} on the bar and on Outputs`, async (t) => {
     const s = await served(t);
     const page = await open(s.url);
@@ -717,24 +721,28 @@ test("Ask a follow-up and Save as a doc carry the text the window displays", asy
   const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
   const label = "Ask leads to Plan";
   const fig = `<style>rect{fill:red}</style><svg role='img' aria-label='${label}'><rect width='9' height='9'/></svg>`;
-  const run = store.createRoutedRun("fake", 1, "", ["past", "said", "blank", "near"].map((goal) => ({ goal: `show ${goal}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [past, said, blank, near] = store.tasks(run);
+  const run = store.createRoutedRun("fake", 1, "", ["past", "said", "blank", "near", "change"].map((goal) => ({ goal: `show ${goal}`, kind: (goal === "change" ? "change" : "answer") as "answer" | "change", level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [past, said, blank, near, change] = store.tasks(run);
   store.update(past.id, { status: "done", finished_at: 30, result: `${"Long answer. ".repeat(20_000)}${label}`, output: fig });
   store.update(said.id, { status: "done", finished_at: 20, result: `${label}. ${"Long answer. ".repeat(20_000)}`, output: fig });
   store.update(blank.id, { status: "done", finished_at: 10, result: "The written answer, on Muster's own page.", output: "<svg><rect class='x'/></svg>" });
   store.update(near.id, { status: "done", finished_at: 5, result: `${"word ".repeat(9_990)}NEARTAIL`, output: "<svg><rect class='x'/></svg>" });
+  // A Change whose report has long sections with marks deep inside: what its page shows and what a follow-up carries are read from the window and the captured goal, not from the route.
+  const facts = JSON.stringify({ gate: { state: "passed", tail: "" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "none" }, report: { state: "ok", title: "feat: x", sides: true } });
+  store.update(change.id, { status: "done", finished_at: 4, facts, result: `Title: feat: x\n## Intent\nWHYMARK\n## What changed\n${"word ".repeat(4_000)}MIDMARK ${"word ".repeat(26_000)}\n## Before\nBEFOREMARK\n## After\nAFTERMARK\n## Verified\nCHECKSMARK\n## Risk\nlow\n## Not done\nnothing` });
   const page = await open(s.url, { hash: "#outputs" });
   const flat = (x: string) => x.replace(/\s+/g, " ").trim();
   let runs = store.runIds().length;
-  for (const [name, isBlank] of [["show past", false], ["show said", false], ["show blank", true], ["show near", true]] as const) {
-    await page.getByRole("option", { name: new RegExp(name) }).click();
+  for (const [name, isBlank] of [["show past", false], ["show said", false], ["show blank", true], ["show near", true], ["show change", true]] as const) {
+    await page.getByRole("option", { name: new RegExp(name === "show change" ? "feat: x" : name) }).click();
     await page.locator("#o-frame iframe").waitFor();
     const shown = flat(isBlank ? await page.frameLocator("#o-frame iframe").locator("body").innerText() : await page.locator("#o-frame .textalt").innerText());
     assert.ok(shown.length > 0, `${name}: something is displayed`);
     // Muster's own page draws a figure with an accessible description that is carried as the figure's meaning but not painted as text.
     const described = isBlank ? await page.frameLocator("#o-frame iframe").locator("[aria-label]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? "")) : [];
     assert.equal(described.length > 0, isBlank, `${name}: the fallback's figure is described, an agent page's words are not`);
-    for (const action of ["follow", "doc"] as const) {
+    // Save as a doc exists only on a finished Answer, so the Change is followed up the one way.
+    for (const action of name === "show change" ? (["follow"] as const) : (["follow", "doc"] as const)) {
       await page.getByRole("button", { name: "Ask a follow-up" }).click();
       await page.locator("#ofollow").fill("more");
       if (action === "follow") await page.locator('[data-oact="follow-yes"]').click();
@@ -746,6 +754,13 @@ test("Ask a follow-up and Save as a doc carry the text the window displays", asy
       assert.ok(body, `${name}, ${action}: the reference is present`);
       assert.equal(flat(described.reduce((text, d) => text.replace(d, " "), body![1])), shown, `${name}, ${action}: carries the text the window shows, plus the figure's description`);
       assert.ok(described.every((d) => body![1].includes(d)), `${name}, ${action}: and carries the figure's description`);
+      if (name === "show change") {
+        for (const m of ["WHYMARK", "MIDMARK", "BEFOREMARK", "AFTERMARK", "CHECKSMARK"]) assert.ok(shown.includes(m) && body![1].includes(m), `${name}: ${m} is on the page and in the carried text`);
+        // Each heading is looked for after the one before it, so the order is the page's own.
+        let at = 0;
+        for (const h of ["Why", "What changed", "Before", "After", "Checks"]) { at = shown.indexOf(h, at); assert.ok(at >= 0, `${name}: the heading ${h} follows the one before it`); at += h.length; }
+        for (const [h, m] of [["Why", "WHYMARK"], ["What changed", "MIDMARK"], ["Before", "BEFOREMARK"], ["After", "AFTERMARK"], ["Checks", "CHECKSMARK"]]) assert.ok(shown.indexOf(m) > shown.indexOf(h), `${name}: ${m} sits after its heading ${h}`);
+      }
       if (name === "show near") assert.ok(body![1].includes("NEARTAIL") && shown.endsWith("NEARTAIL"), "a near-limit fallback keeps its visible tail in both the window and the action");
     }
   }

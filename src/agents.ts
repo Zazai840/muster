@@ -22,6 +22,8 @@ export interface AgentCtx {
   /** True when the space keeps the agent away from the engineer's machine. */
   isolated: boolean;
   onPid(pid: number): void;
+  /** Throws when Stop has been pressed, including a Stop saved on the task that no abort has reported yet; an adapter calls it just before it starts a program. */
+  halt?(): void;
 }
 
 export interface AgentResult {
@@ -92,6 +94,7 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
     if (goal.includes("ELEMSTYLE")) return { summary: `<muster-output><style>rect{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect id="el"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     if (goal.includes("UNRELATED")) return { summary: `<muster-output><style>#other{fill:red}</style><svg role="img" aria-label="An empty figure"><rect class="nothing"/></svg></muster-output>\nThe answer is written here, outside the drawing.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     if (goal.includes("ATTRSTYLE")) return { summary: `<muster-output><style>[data-role="flow box"]{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect data-role="flow box"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+    if (goal.includes("ATTROTHER")) return { summary: `<muster-output><style>[data-role="flow box"]{width:120px;height:30px;fill:red}</style><svg role="img" aria-label="An empty figure"><rect class="nothing"/></svg></muster-output>\nThe answer is written here, outside the drawing.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     if (goal.includes("ANCESTORIS")) return { summary: `<muster-output><style>:is(.nothing .legend){width:120px;height:30px;fill:red}</style><svg role="img" aria-label="An empty figure"><rect class="nothing"/></svg></muster-output>\nThe answer is written here, outside the drawing.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
     // STYLED draws a figure whose size comes from the page's own stylesheet, selected by id, with words outside the page.
     if (goal.includes("STYLED")) return { summary: `<muster-output><style>#box{width:120px;height:30px;fill:#30D158}</style><svg role="img" aria-label="Ask leads to Plan"><rect id="box"/></svg></muster-output>\nThe figure shows Ask leading to Plan.`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
@@ -206,11 +209,12 @@ export async function answerRefusal(agent: string, claude: readonly string[] = M
 
 /** Claude through the Agent SDK. `queryFn` is injectable so tests need no network or key. */
 export function claudeAgent(queryFn?: ClaudeQuery): Agent {
-  return async ({ goal, cwd, signal, isolated, onPid, role, resume }) => {
+  return async ({ goal, cwd, signal, isolated, onPid, role, resume, halt }) => {
     const query: ClaudeQuery =
       queryFn ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ClaudeQuery);
     // A Stop during the import above fired before the listener below existed.
     signal.throwIfAborted();
+    halt?.();
     const abortController = new AbortController();
     signal.addEventListener("abort", () => abortController.abort(), { once: true });
     // Outside an isolated space the agent may edit files but not run arbitrary commands unprompted.
@@ -220,6 +224,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
     // The SDK's own spawn would leave the Claude process in muster's group, out of reach of kill and resume.
     const spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }: SpawnOptions) => {
       signal.throwIfAborted();
+      halt?.();
       const child = spawn(command, args, { cwd, env: env as NodeJS.ProcessEnv, detached: true, stdio: ["pipe", "pipe", "inherit"] });
       if (child.pid) onPid(child.pid);
       signal.addEventListener("abort", () => child.pid && killGroup(child.pid), { once: true });
@@ -260,6 +265,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
 export function runProcess(bin: string, args: string[], ctx: AgentCtx, env?: NodeJS.ProcessEnv): Promise<string> {
   // Rejects with the process's stdout on `.out` so adapters can still read usage from a failed run.
   return new Promise((resolve, reject) => {
+    ctx.halt?.();
     const child = spawn(bin, args, { cwd: ctx.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], ...(env && { env: { ...process.env, ...env } }) });
     if (child.pid) ctx.onPid(child.pid);
     let out = "";

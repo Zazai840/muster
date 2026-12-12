@@ -45,7 +45,7 @@ const num = (attrs: string, name: string) => {
 const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']?[^"'\\s]`, "i").test(attrs);
 
 const GEOMETRY = /(?:^|[;\s])(?:width|height|r|rx|ry|d|points|x1|x2|y1|y2)\s*:/i;
-type Rules = { any: boolean; names: Set<string> };
+type Rules = { any: boolean; names: Set<string>; attrs: Set<string> };
 
 /**
  * Whether a nested selector can match the enclosing element itself: in some comma-separated part, the last compound has `&`, or an `:is()` / `:where()` whose own selector list can.
@@ -118,17 +118,18 @@ function subject(sel: string, level = 0): string {
 
 /**
  * What the page's stylesheets can size, read once in a single pass: the names (tags, `.class`, `#id`) in the selectors of rules that set a geometry property.
- * `any` is set by a universal or attribute selector of such a rule. null when the page has no stylesheet. A rule that only sets colour sizes nothing.
+ * `any` is set by a universal selector of such a rule; `attrs` holds the attributes its attribute selectors test. null when the page has no stylesheet. A rule that only sets colour sizes nothing.
  */
 function rulesOf(html: string): Rules | null {
   if (!/<style\b/i.test(html)) return null;
-  const r: Rules = { any: false, names: new Set() };
+  const r: Rules = { any: false, names: new Set(), attrs: new Set() };
   for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)(?:<\/style>|$)/gi)) {
     const css = m[1].replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ");
     // Each open block keeps its selector and whether its own declarations, either side of a nested rule, set geometry; every span is read once.
     const open: { sel: string; geo: boolean }[] = [];
     let chunk = 0;
-    const name = (sel: string) => { for (const t of sel.matchAll(/([.#]?)([\w-]+)|\*|\[/g)) { if (t[2]) r.names.add(`${t[1]}${t[2].toLowerCase()}`); else r.any = true; } };
+    // An attribute selector names the attribute it tests (its value is ignored), so only a shape carrying that attribute is credited.
+    const name = (sel: string) => { for (const t of sel.matchAll(/\[\s*([\w:-]+)(?:"[^"]*"|'[^']*'|[^\]"'])*\]?|([.#]?)([\w-]+)|\*/g)) { if (t[1]) r.attrs.add(t[1].toLowerCase()); else if (t[3]) r.names.add(`${t[2]}${t[3].toLowerCase()}`); else r.any = true; } };
     for (let i = 0; i < css.length; i++) {
       const c = css.charCodeAt(i);
       if (c === 123) {
@@ -155,10 +156,11 @@ function rulesOf(html: string): Rules | null {
 
 const attr = (attrs: string, name: string) => { const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:["']([^"']*)|([^\\s"'>]+))`, "i").exec(attrs); return m ? (m[1] ?? m[2]).toLowerCase() : ""; };
 
-/** Whether a rule that sets geometry could match this shape: its tag, a class or the id it carries (quoted or not), or any universal or attribute selector. */
+/** Whether a rule that sets geometry could match this shape: its tag, a class or the id it carries (quoted or not), an attribute it carries that a selector tests, or any universal selector. */
 function selects(r: Rules, tag: string, attrs: string): boolean {
   if (r.any || r.names.has(tag)) return true;
   const id = attr(attrs, "id");
+  if (r.attrs.size) for (const m of attrs.matchAll(/[\w:-]+/g)) if (r.attrs.has(m[0].toLowerCase())) return true;
   return (!!id && r.names.has(`#${id}`)) || attr(attrs, "class").split(/\s+/).some((c) => c && r.names.has(`.${c}`));
 }
 

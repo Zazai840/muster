@@ -478,7 +478,10 @@ const clearPageErrors = () => { for (const [id, p] of Object.entries(S.out.pages
 // The Outputs screen keeps one shell and patches its slots, so a page the person is reading does not reload when the team's state refreshes.
 function patch(slot, html) {
   const el = $(`#${slot}`);
-  if (el && S.out.last[slot] !== html) { el.innerHTML = html; S.out.last[slot] = html; }
+  if (!el || S.out.last[slot] === html) return false;
+  el.innerHTML = html;
+  S.out.last[slot] = html;
+  return true;
 }
 function renderOutputs() {
   const list = S.data.outputs;
@@ -504,10 +507,10 @@ function renderOutputs() {
   patch("o-head", `<h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${cur.note ? `<p class="verdict ${cur.state}" role="status">${esc(cur.note)}</p>` : ""}`);
   const page = o.pages[pageKey(cur.id)];
   // Muster's own note is above the frame, so what the agent drew can never read as the verdict.
-  patch("o-frame", typeof page === "string" ? frameFor(cur.id, cur.title, page)
+  // The disclosure's state is applied only to a mounted replacement; one left in place keeps what the reader just did, even before the browser has reported the toggle.
+  if (patch("o-frame", typeof page === "string" ? frameFor(cur.id, cur.title, page)
     : page ? `<p class="err" role="alert">The page couldn't be loaded.</p><div class="actions"><button class="glass" data-oact="reload"${dis}>Try again</button></div>`
-    : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`);
-  syncWords($("#o-frame"));
+    : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`)) syncWords($("#o-frame"));
   const mine = draft(cur.id);
   const asking = mine.asking;
   const follow = asking ? `<div class="note"><label for="ofollow">What do you want to know next?</label><textarea id="ofollow" rows="3">${esc(mine.text)}</textarea></div>` : "";
@@ -622,8 +625,7 @@ function renderAsk() {
       // A slot is never moved once placed (moving a frame reloads it): a new answer goes after those already there.
       let el = slots.querySelector(`[data-ask-job="${x.id}"]`);
       if (!el) { el = document.createElement("div"); el.dataset.askJob = x.id; slots.appendChild(el); }
-      if (askJobs.get(String(x.id)) !== html) { askJobs.set(String(x.id), html); el.innerHTML = html; }
-      syncWords(el);
+      if (askJobs.get(String(x.id)) !== html) { askJobs.set(String(x.id), html); el.innerHTML = html; syncWords(el); }
     });
     // Each link is its own element, added, retitled or removed alone, so the one with keyboard focus keeps it.
     const ul = $("#ask-links");
