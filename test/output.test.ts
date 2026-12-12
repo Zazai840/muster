@@ -401,7 +401,7 @@ test("reading a deeply nested or huge page stays fast", () => {
   // Many shapes against a long stylesheet: each shape is looked up, never matched against the whole sheet, and every figure stays valid.
   const many = `<style>${Array.from({ length: 8_000 }, (_, i) => `.c${i}{width:9px;height:9px}`).join("")}</style><svg>${Array.from({ length: 8_000 }, (_, i) => `<rect class="c${i}"/>`).join("")}</svg>`;
   assert.equal(drawsSomething(many), true);
-  // Rules nested ten thousand deep are read once each, and a nested rule's geometry is credited to its own selector, never to the blocks around it.
+  // Rules nested ten thousand deep are read once each, and a nested rule's geometry is credited to its own selector, and to the enclosing one only when its selector can match that element itself (`&`).
   const nest = `<style>${"@media x{".repeat(10_000)}.deep{width:9px}${"}".repeat(10_000)}</style><svg><rect class="deep"/></svg>`;
   assert.equal(drawsSomething(nest), true);
   // A rule's own declarations count whether they come before or after a nested rule.
@@ -410,9 +410,16 @@ test("reading a deeply nested or huge page stays fast", () => {
   assert.equal(drawsSomething("<style>.p{.q{width:9px}}</style><svg><rect class='p'/></svg>"), false, "a child's geometry is not the parent's");
   // A nested rule that names the enclosing selector with & can size the enclosing shape itself.
   assert.equal(drawsSomething("<style>.p{&{width:9px;height:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &");
-  for (const h of ["<style>.p{.q{fill:red}& {width:9px}}</style><svg><rect class='p'/></svg>", "<svg><rect width='3' height='3'/></svg>", "<svg></svg>", "<style>.p{.q{width:9px}}</style><svg><rect class='p'/></svg>"]) {
-    assert.deepEqual(drawing(h), { some: drawsSomething(h), surely: drawsSurely(h) }, "one pass gives both answers");
-  }
+  // Independent verdicts for `drawing()`: some = could draw, surely = certain to.
+  for (const [h, some, surely] of [
+    ["<style>.p{.q{fill:red}& {width:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<svg><rect width='3' height='3'/></svg>", true, true],
+    ["<svg></svg>", false, false],
+    ["<style>.p{.q{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{& .q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{& > .q{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.p{.r &{width:9px}}</style><svg><rect class='p'/></svg>", true, false],
+  ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
   assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);

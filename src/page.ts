@@ -72,8 +72,8 @@ function rulesOf(html: string): Rules | null {
         const o = open.pop();
         if (o && (o.geo || GEOMETRY.test(css.slice(chunk, i)))) {
           name(o.sel);
-          // A nested rule written with `&` can target the enclosing shape itself, so its geometry may size that shape too.
-          if (o.sel.includes("&") && open.length) open[open.length - 1].geo = true;
+          // A nested selector whose last compound is `&` (`&`, `&:hover`, `.q &`) can match the enclosing shape itself, so its geometry may size that shape; `& .q` and `& > .q` only match descendants.
+          if (open.length && o.sel.split(",").some((part) => /&[^\s>+~]*$/.test(part.trim()))) open[open.length - 1].geo = true;
         }
         chunk = i + 1;
       }
@@ -103,7 +103,7 @@ function sized(tag: string, attrs: string, rules: Rules | null): 0 | 1 | 2 {
 }
 
 /**
- * One pass over a fragment, skipping what the window removes and what is hidden (by attribute, inline style or the page's own simple selectors).
+ * One pass over a fragment, skipping what the window removes and what is hidden by attribute or inline style; the page's stylesheet is read only for shapes that may have geometry, never for visibility.
  * With `labels`, figure titles, descriptions and labels (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader.
  * Without, only what is drawn is counted. Work is linear: ancestor facts are counters, and input past `WALK_CAP` is not read.
  */

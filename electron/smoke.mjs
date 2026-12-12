@@ -53,14 +53,16 @@ async function run() {
   code = await new Promise((ok) => { win.on("exit", (c) => ok(c ?? 1)); win.on("error", (e) => { console.error(`the window could not start (${e.code ?? e.message})`); ok(1); }); });
   clearTimeout(timer);
 }
-const done = async (c) => {
+// Every way out shares one cleanup: a second call (an interrupt during completion, two signals) waits for the first and cannot remove the folder before the children are stopped.
+let ending = null;
+const done = (c) => (ending ??= (async () => {
   closing = true;
-  for (const p of procs.reverse()) await stop(p);
+  for (const p of [...procs].reverse()) await stop(p);
   // Electron's helper processes may still be writing their profile for a moment after it exits.
   await sleep(1000);
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   process.exit(c);
-};
+})());
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => done(1));
 await run().catch((e) => { console.error(String(e.message ?? e)); code = 1; });
 await done(code);

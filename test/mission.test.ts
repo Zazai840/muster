@@ -8,6 +8,7 @@ import { codexAgent, codexAnswerHome, fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { pageAndWords } from "../src/output.ts";
+import { plainText } from "../src/page.ts";
 import { fixtureRepo, fakeGithub } from "./helpers.ts";
 
 // Intent: A132 - the planner's answer splits a goal; an answer that cannot be used is refused, not guessed at.
@@ -329,6 +330,9 @@ test("both follow-up actions carry exactly what the output route says is shown",
       const m = /^Original request: [^\n]*\n\nThe result[^\n]*:\n([\s\S]*)$/.exec(body);
       assert.ok(m, `${what}, ${kind}: reference has the request and the result`);
       assert.equal(m![1], carried, `${what}, ${kind}: carries exactly what the output shows, no more`);
+      // What the window paints, worked out from the route's display fields: the words beside an agent page, or the text of Muster's own fallback page.
+      const painted = task === blank ? plainText(shown.html).slice(0, 50_000) : shown.words;
+      assert.equal(m![1], painted, `${what}, ${kind}: equals the displayed text`);
     }
   }
 });
@@ -348,13 +352,15 @@ test("the output route keeps a figure sized before a nested rule and replaces a 
 // Intent: finding output-nested-parent-selector - geometry nested with & sizes the enclosing shape, so that page is kept; geometry only on a child stays blank.
 test("the output route keeps a figure sized through a nested & and replaces a child-only one", async (t) => {
   const { store, call, until } = await serving(t);
-  const run = store.createRoutedRun("fake", 2, "", ["a", "b"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [kept, blank] = store.tasks(run);
+  const run = store.createRoutedRun("fake", 2, "", ["a", "b", "c"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [kept, blank, descendant] = store.tasks(run);
   store.update(kept.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{fill:red}& {width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
   store.update(blank.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{.q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
-  await until((s) => s.outputs.length === 2);
+  store.update(descendant.id, { status: "done", finished_at: 5, result: "x", output: "<style>.p{& .q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>" });
+  await until((s) => s.outputs.length === 3);
   assert.match((await call(`/api/output?id=${kept.id}`)).html, /class='p'/);
   assert.doesNotMatch((await call(`/api/output?id=${blank.id}`)).html, /class='p'/);
+  assert.doesNotMatch((await call(`/api/output?id=${descendant.id}`)).html, /class='p'/, "a descendant-only & rule sizes nothing");
 });
 
 // Intent: finding follow-up-drops-page - a chain of follow-ups keeps the person's saved original request, never free text a result or the Planner wrote, and never stacks earlier references.
