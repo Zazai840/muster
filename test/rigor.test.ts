@@ -18,13 +18,14 @@ test("the held-out bar rises with the level", () => {
 // Intent: brief - "the agent's parsed five-heading report and conventional commit title".
 test("parseReport reads headings in three markups and finds the conventional title", () => {
   const full = "Title: fix(login): stop the timeout\n## Intent\nx\n**What changed**\ny\nVerified:\nz\n### Risk\nlow\n__Not done__\nnone";
-  assert.deepEqual(parseReport(full), { state: "ok", title: "fix(login): stop the timeout", missing: [] });
+  assert.deepEqual(parseReport(full), { state: "ok", title: "fix(login): stop the timeout", missing: [], sides: false });
   assert.deepEqual(parseReport("feat!: drop v1\n## Intent\nx\n## Verified\ny"), {
     state: "incomplete",
     title: "feat!: drop v1",
     missing: ["What changed", "Risk", "Not done"],
+    sides: false,
   });
-  assert.deepEqual(parseReport("I did it, all good."), { state: "no report", title: undefined });
+  assert.deepEqual(parseReport("I did it, all good."), { state: "no report", title: undefined, sides: false });
   assert.equal(parseReport("Title: update stuff\n## Intent\n").title, undefined);
 });
 

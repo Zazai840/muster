@@ -48,6 +48,7 @@
 - Agents run in spaces; each project has its own spaces. [A17, A30]
 - When the person asks something, Muster works out which space they mean, and asks them to pick when it cannot tell. [A17, A135]
 - A mission splits into jobs; a job runs one agent in a space and yields a result or a proposal. [A30, A38]
+- Every finished job reaches the person as one visual output, never nothing; an Answer job reads in a read-only space and changes no files. [A185]
 - Nothing merges by itself: every merge waits for the person's approval. [A68]
 - A result reaches the inbox only once its proof exists. [A115]
 - A failed merge goes back to the same agent, with a review from a senior model; the approval stands if that review agrees. [A41, A71]

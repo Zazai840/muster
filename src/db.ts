@@ -25,12 +25,19 @@ export interface Project {
 export interface Routed {
   goal: string;
   level: Level;
+  /** Missing on a mission saved before jobs had kinds: it reads as a change. */
+  kind?: Kind;
   project: string | null;
   base: string | null;
   route: Route | Unsure;
+  /** The person's own words that started the work, carried unchanged through follow-ups; the goal may hold Planner or follow-up text instead. */
+  origin?: string;
   /** What the model call that routed it cost. */
   usage?: { costUsd: number | null; inputTokens: number | null; outputTokens: number | null };
 }
+
+/** What a job is for: an Answer reads the project and changes nothing; a Change builds on a branch. */
+export type Kind = "answer" | "change" | "propose";
 
 export type Status = "pending" | "running" | "done" | "needs-you" | "failed" | "killed";
 
@@ -63,6 +70,8 @@ export interface Task {
   /** What the person did with the result: null while it waits for them. */
   verdict: "merged" | "dropped" | "sent-back" | null;
   decided_at: number | null;
+  /** The person's own words that started the work, carried through follow-ups and redos; the goal holds Planner or follow-up text instead. */
+  origin: string | null;
   /** The agent's conversation, so a send-back can resume it where the agent allows. */
   session: string | null;
   /** The result this task redoes after the person sent it back. */
@@ -71,6 +80,13 @@ export interface Task {
   merging: string | null;
   started_at: number | null;
   finished_at: number | null;
+  kind: Kind;
+  /** The visual page the agent drew, as the HTML it sent; null when it sent none, and Muster then writes one (see output.ts). */
+  output: string | null;
+  /** 1 once the person pressed Got it on this job's output. */
+  seen: number;
+  /** The proposal a Propose job made, so its output can open those exact options. */
+  proposal: number | null;
 }
 
 /** A goal split into jobs. `proposed` waits for the person to approve the split; `started` has a run. */
@@ -111,7 +127,7 @@ CREATE TABLE IF NOT EXISTS missions (
   run_id INTEGER, agent TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY, goal TEXT NOT NULL, state TEXT NOT NULL, versions TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '[]',
-  picked INTEGER, mission_id INTEGER, error TEXT, agent TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  picked INTEGER, mission_id INTEGER, error TEXT, agent TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, project TEXT);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, task_id INTEGER, ts INTEGER NOT NULL, type TEXT NOT NULL, data TEXT);
 `;
@@ -158,7 +174,12 @@ export class Store {
     if (!cols.includes("facts")) this.db.exec("ALTER TABLE tasks ADD COLUMN facts TEXT");
     for (const c of ["project", "base", "route", "space"]) if (!cols.includes(c)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${c} TEXT`);
     if (!cols.includes("session")) this.db.exec("ALTER TABLE tasks ADD COLUMN session TEXT; ALTER TABLE tasks ADD COLUMN parent INTEGER; ALTER TABLE tasks ADD COLUMN merging TEXT");
+    if (!cols.includes("kind")) this.db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'change'; ALTER TABLE tasks ADD COLUMN output TEXT; ALTER TABLE tasks ADD COLUMN seen INTEGER NOT NULL DEFAULT 0");
+    if (!cols.includes("origin")) this.db.exec("ALTER TABLE tasks ADD COLUMN origin TEXT");
+    if (!cols.includes("proposal")) this.db.exec("ALTER TABLE tasks ADD COLUMN proposal INTEGER");
     if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
+    const pcols = (this.db.prepare("PRAGMA table_info(proposals)").all() as { name: string }[]).map((c) => c.name);
+    if (!pcols.includes("project")) this.db.exec("ALTER TABLE proposals ADD COLUMN project TEXT");
   }
 
   private newRun(agent: string, concurrency: number, base: string): number {
@@ -182,9 +203,9 @@ export class Store {
   /** A run whose tasks were already routed. A task with no project waits as needs-you until `assign`. */
   createRoutedRun(agent: string, concurrency: number, base: string, tasks: Routed[]): number {
     const runId = this.newRun(agent, concurrency, base);
-    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, status, cost_usd, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?)");
+    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, status, cost_usd, input_tokens, output_tokens, kind, origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const t of tasks)
-      ins.run(runId, t.goal, t.level, t.project, t.base, JSON.stringify(t.route), t.project ? "pending" : "needs-you", t.usage?.costUsd ?? null, t.usage?.inputTokens ?? null, t.usage?.outputTokens ?? null);
+      ins.run(runId, t.goal, t.level, t.project, t.base, JSON.stringify(t.route), t.project ? "pending" : "needs-you", t.usage?.costUsd ?? null, t.usage?.inputTokens ?? null, t.usage?.outputTokens ?? null, t.kind ?? "change", t.origin ?? null);
     return runId;
   }
 
@@ -205,10 +226,25 @@ export class Store {
     this.db.prepare("UPDATE missions SET state=?, run_id=? WHERE id=?").run(state, runId, id);
   }
 
-  addProposal(goal: string, options: Proposal["versions"][number], agent: string): number {
+  /** `project` is the one a planned Propose job was routed to; a standalone proposal has none and is routed when approved. */
+  addProposal(goal: string, options: Proposal["versions"][number], agent: string, project: string | null = null): number {
     const now = Date.now();
-    const r = this.db.prepare("INSERT INTO proposals (goal, state, versions, agent, created_at, updated_at) VALUES (?,'ready',?,?,?,?)").run(goal, JSON.stringify([options]), agent, now, now);
+    const r = this.db.prepare("INSERT INTO proposals (goal, state, versions, agent, created_at, updated_at, project) VALUES (?,'ready',?,?,?,?,?)").run(goal, JSON.stringify([options]), agent, now, now, project);
     return Number(r.lastInsertRowid);
+  }
+
+  /** A Propose job ends with its proposal and its link to it saved together, so a crash cannot leave one without the other. */
+  finishPropose(taskId: number, goal: string, options: Proposal["versions"][number], agent: string, fields: Partial<Task>, project: string | null = null): number {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const id = this.addProposal(goal, options, agent, project);
+      this.update(taskId, { ...fields, proposal: id });
+      this.db.exec("COMMIT");
+      return id;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
   proposals(): Proposal[] {
@@ -255,8 +291,10 @@ export class Store {
     this.db.prepare("UPDATE runs SET pid=?, pid_started=? WHERE id=?").run(pid, pid === null ? null : procStart(pid), id);
   }
 
+  /** Every task of a run without its page: pages can be large and this is read on every poll. `task(id)` has the page. */
   tasks(runId: number): Task[] {
-    return this.db.prepare("SELECT * FROM tasks WHERE run_id=? ORDER BY id").all(runId) as unknown as Task[];
+    const cols = (this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((c) => c.name).filter((n) => n !== "output");
+    return this.db.prepare(`SELECT ${cols.join(", ")}, NULL AS output FROM tasks WHERE run_id=? ORDER BY id`).all(runId) as unknown as Task[];
   }
 
   task(id: number): Task | undefined {
@@ -317,8 +355,8 @@ export class Store {
   sendBack(from: Task, note: string, base: string): number {
     const goal = `${from.goal}\n\nThe person sent this back with this note: ${note}`;
     const r = this.db
-      .prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, session, parent) VALUES (?,?,?,?,?,?,?,?)")
-      .run(from.run_id, goal, from.level, from.project, base, from.route, from.session, from.id);
+      .prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, session, parent, origin) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(from.run_id, goal, from.level, from.project, base, from.route, from.session, from.id, from.origin ?? from.goal);
     return Number(r.lastInsertRowid);
   }
 

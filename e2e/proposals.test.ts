@@ -7,7 +7,7 @@ import type { TestContext } from "node:test";
 import { Store } from "../src/db.ts";
 import { fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
-import { fixtureRepo } from "../test/helpers.ts";
+import { fixtureRepo, fakeGithub } from "../test/helpers.ts";
 import { open, shot, violations } from "./page.ts";
 
 async function served(t: TestContext) {
@@ -17,7 +17,7 @@ async function served(t: TestContext) {
   const store = new Store(join(home, "muster.db"));
   store.addProject({ name: "web", repo: web.dir, aliases: [], spaces: 2 });
   store.addProject({ name: "api", repo: api.dir, aliases: [], spaces: 2 });
-  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent } });
+  const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent }, github: fakeGithub() });
   t.after(async () => { await s.close(); store.close(); });
   return s;
 }

@@ -1116,3 +1116,64 @@ where: card muster-code-layout
 asked: Code, states the design left open (no results, first use, partial, done)
 picked: Builder's reading, not asked: with no result open, Code says "Open a result in Code from the Inbox."; a result already decided says "That result isn't in the Inbox any more." with a link back; no first use, partial or done screen of its own. Notes written on a result stay in the window until sent. A note travels to the agent as "path, line n (the line): note"
 where: builder's reading of A131, A138
+
+## A185 · outputs build · 2026-12-12
+asked: How is a job's output drawn?
+shown: A · Lavish-style page inside Muster in a sealed frame; B · open each output in Lavish Editor; C · Muster's own figure blocks, as Proposals
+picked: A · Lavish-style page inside Muster: any figure, a look that varies
+where: card MUST-37 plan (question 1)
+note: this changes A181's rule that nothing an agent writes runs in the window, for outputs only. The frame has no scripts, no network and no reach into Muster; Proposals still draw in Muster's own look.
+
+## A186 · outputs build · 2026-12-12
+asked: Where do job outputs appear?
+shown: own Outputs screen in the sidebar; a group at the top of the Inbox (none recommended)
+picked: Own Outputs screen in the sidebar: a calm Inbox, one more place to check
+where: card MUST-37 plan (question 2)
+
+## A187 · outputs build · 2026-12-12
+asked: Which further ideas go in, each as its own later change?
+picked: Show "Answer", "Change" or "Propose" in the bar before it starts, switchable with one key
+where: card MUST-37 plan (question 3); not built in part 1, which starts after it merges
+note: open team rows to their output, a recap output, and export to Lavish were not picked.
+
+## A188 · outputs build · 2026-12-12
+builder's calls, not asked, each open in design/screens/outputs.md:
+- Sidebar: Outputs sits after Proposals (the order the plan card's mock-up showed), with a chart icon and a badge counting outputs not yet marked Got it.
+- Page palette: see A191, which replaced the first build's dark-only page.
+- Buttons: Got it is the one main button; Ask a follow-up (an Answer job in the same project, words typed first, as Send back asks for a note) and Save as a doc (a Change job; Answer outputs that finished only) are glass.
+- Notes on a page's elements and Send notes, drawn on the plan card's mock-up, are not built: see A190.
+- States: empty "No outputs yet. Ask the bar something."; loading, error and offline use the Inbox's handling [A138]; a job that failed, was stopped or needs you has a page Muster writes (a three-step track ending in the state, with cost and time).
+- Ask bar: an Answer shows a loading line under the bar, then the drawn answer in a small frame with a link to each output of its mission; the person stays on their screen. A mission with any other job also opens the Planner, and each of its Answers still shows under the bar.
+- Team's idle view says how many outputs are new instead of hiding them.
+- A Propose job in a plan is a task like the others: it brings options to Proposals and its output says they are ready.
+where: outputs build
+
+- Review repairs, same build: a job the Planner leaves without a valid label starts nothing and the bar says the answer could not be read; approving a proposal's option always builds; Propose jobs are tasks that count toward the split gate; an Answer job runs in a fresh locked space and its result is checked for any change, ignored files included; the ask bar shows the drawn answer under it with a link to every output of the mission; the Inbox detail links to the output page.
+
+## A189 · outputs build · 2026-12-12
+asked: How widely should Muster support read-only Answers in this release?
+shown: launch after local checks only (comparison); verified setups only (recommended); build and verify file protection on more setups first
+picked: Release sooner with verified setups only
+where: card review of MUST-38 (question 1)
+note: an Answer starts only where Muster has verified its read-only boundary before it starts; anything else is refused with a visible reason and no agent starts. One setup can launch today, as a candidate: Claude on macOS with an API key in ANTHROPIC_API_KEY, no managed policy file and a clean SDK policy read, and a boundary check that passes just before that Answer; any other setup that passes a check of its own boundary may qualify later, and Claude is not required (the captain's choice). Its program starts inside the system's own sandbox with its home and temporary folders moved into a scratch folder. Tests show the kernel refusing ("Operation not permitted") a write from a shell the program starts to tracked, ignored and shared Git files and to the person's home, with a write to the scratch folder succeeding as the positive control, and refusing (EPERM) a TCP connection to a local listener and to a non-HTTPS port. The profile still allows outbound port 443 on any host and name lookup. Not covered or tested: writes delegated through macOS system services or sent to an HTTPS host, UDP and IPv6 paths, and anything beyond stand-in programs; no real Claude Answer has run, so this is a candidate, not a release-ready setup. Codex needs a check that sees its own sandbox deny a write, so it is refused, as are Gemini and every other platform. A service can still send Claude policy, but it cannot widen what the boundary allows. The routing and Planner calls before an Answer still run; no Answer-role agent starts on a refused setup.
+
+## A190 · outputs build · 2026-12-12
+asked: Should you be able to leave a note on a specific figure?
+shown: keep general follow-ups only; add figure notes and Send notes (none recommended)
+picked: Keep general follow-ups only
+where: card review of MUST-38 (question 3)
+note: closes the open note in A188; the frame stays sealed and Ask a follow-up carries the person's words back.
+
+## A191 · outputs build · 2026-12-12
+asked: Should output pages follow Muster's light and dark appearance?
+shown: keep output pages dark in both themes; match output pages to Appearance (none recommended)
+picked: Match output pages to Appearance
+where: card review of MUST-38 (question 4)
+note: replaces the dark-only page in A188. The frame defines the palette as variables for the window's current theme ({colors.neutral} and {colors.surface} in dark; the light values in DESIGN.md), agents are told to use them, Muster's own page is drawn from them, and a change of Appearance draws the frames again. A page that fixes its own colours keeps them.
+
+## A192 · outputs build · 2026-12-12
+asked: How should Codex Answers treat a saved sign-in, which is renewed under a lock the person's own Codex session does not share with Muster?
+shown: link the saved sign-in as before; refuse Codex Answers unless renewals can coordinate (recommended)
+picked: Refuse Codex Answers unless renewals can coordinate
+where: card review of MUST-38 (question 2)
+note: Codex Answers need an API key in CODEX_API_KEY, which is never renewed. The saved sign-in is not linked or copied into the Answer home; a home that holds a sign-in file Muster did not put there is refused. The refusal is checked with disposable credentials only.

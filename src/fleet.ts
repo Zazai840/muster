@@ -1,11 +1,16 @@
 import { Store, type Run, type Task } from "./db.ts";
-import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
+import { AGENTS, AgentError, answerRefusal, type Agent, type AgentResult, type Probe } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
-import { sharedProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
-import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { sharedProvider, deleteBranch, fileAtCommit, git, type Space, type SpaceProvider } from "./space.ts";
+import { BAR, type Role, buildAnswerPrompt, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
-import { readFileSync } from "node:fs";
+import { splitOutput } from "./page.ts";
+import { readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { proposePrompt, readOptions } from "./proposals.ts";
 import { join } from "node:path";
 
 /** What the scheduler needs to know of each project a run's tasks name. */
@@ -21,10 +26,14 @@ export interface FleetOptions {
   /** The repo of tasks that name no project, which may use `--concurrency` spaces. */
   repo: string;
   projects?: ProjectMap;
+  /** Where managed Claude and system Codex policy is looked for; tests point it at disposable files. */
+  policy?: { claude?: readonly string[]; codex?: readonly string[]; probe?: Probe };
 }
 
 /** Most code-agent attempts per task to reach the held-out bar. */
 const ROUNDS = 3;
+const READ_ONLY_BROKEN = "The agent tried to change files in a read-only space, so its answer was thrown away.";
+const exec = promisify(execFile);
 
 const sum = (a: number | null, b: number | null | undefined) => (a === null && (b ?? null) === null ? null : (a ?? 0) + (b ?? 0));
 
@@ -97,9 +106,16 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       total.outputTokens = sum(total.outputTokens, u.outputTokens);
     };
     const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
+    // A Stop saved by `muster kill` or Planner is read from the row itself, so it counts before the 100 ms poll has turned it into an abort.
+    const halt = () => {
+      if (store.task(t.id)?.kill_requested) ac.abort();
+      ac.signal.throwIfAborted();
+    };
     const call = async (ctx: Parameters<Agent>[0], who: Agent = agent) => {
       try {
-        const r = await who(ctx);
+        // An agent never starts once Stop has been pressed, however late in the preparation.
+        halt();
+        const r = await who({ ...ctx, halt });
         spend(r);
         if (ctx.role === "code" && r.session) session = r.session;
         return r;
@@ -125,6 +141,52 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         if (!a) throw new Error(`unknown agent for the ${r}: ${agentName(r)}`);
         return a;
       };
+
+      if (t.kind === "propose") {
+        // Options are drawn on Proposals; nothing is built, so no space is made.
+        const r = await call({ goal: proposePrompt(t.goal), brief: t.goal, role: "propose", cwd: realpathSync(tmpdir()), signal: ac.signal, isolated: false, onPid });
+        ac.signal.throwIfAborted();
+        const options = readOptions(r.summary);
+        if (!options) throw new Error("The agent's options could not be read.");
+        store.finishPropose(t.id, t.goal, options, run.agent, { status: "done", branch: null, result: "Options are ready on Proposals.", cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() }, t.project);
+        store.event(t.id, "done-no-changes");
+        return;
+      }
+
+      if (t.kind === "answer") {
+        // Fail closed: an agent that cannot be held to read-only never starts an Answer.
+        const refusal = await answerRefusal(run.agent, o.policy?.claude, o.policy?.codex, o.policy?.probe);
+        if (refusal) throw new Error(refusal);
+        // A Stop that came during the check above fired before the agent could listen for it, so it is read here, and again once the space exists.
+        halt();
+        // A fresh space of its own (never a kept-ready one, whose ignored files could hide a change), locked against writes while the agent works.
+        space = await provider.create(t.id, base, "-answer");
+        halt();
+        const dir = space.path;
+        const chmod = (mode: string) => (process.platform === "win32" ? Promise.resolve() : exec("chmod", ["-R", mode, dir]));
+        let r!: AgentResult;
+        await chmod("a-w");
+        try {
+          // A Stop during the permission change above is the last one the agent could miss.
+          halt();
+          try {
+            r = await call({ goal: buildAnswerPrompt(t.goal), brief: t.goal, role: "answer", cwd: dir, signal: ac.signal, isolated: space.isolated, onPid });
+          } catch (e) {
+            if (!ac.signal.aborted && /EACCES|EPERM|permission denied|read-only file system/i.test(String((e as Error).message))) throw new Error(READ_ONLY_BROKEN);
+            throw e;
+          }
+        } finally {
+          await chmod("u+w");
+        }
+        halt();
+        // --ignored: an ignored file is a change too. A moved HEAD is one as well.
+        const touched = (await git(dir, "status", "--porcelain", "--ignored")).stdout.trim() || (await space.head()) !== base;
+        if (touched) throw new Error(READ_ONLY_BROKEN);
+        const { text, page } = splitOutput(r.summary);
+        store.update(t.id, { status: "done", branch: null, result: text, output: page, cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
+        store.event(t.id, "done-no-changes");
+        return;
+      }
 
       // Held-out tests: a tester agent writes them from the brief alone, in a space the code agent never sees.
       const heldFiles = new Map<string, Buffer>();
@@ -158,6 +220,14 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         feedback = { rate: r.rate };
       }
 
+      // The page leaves the message first, so the report parses and reads as before.
+      const { text: said, page: firstPage } = splitOutput(res.summary);
+      res = { ...res, summary: said };
+      // Careful repairs rewrite the work after this message. The report and page belong to the revision that was committed: a repair's pair is adopted only when
+      // its commit changed the branch, whole or not, so a report that was never about the final code is never shown as current and an incomplete one is flagged.
+      let page = firstPage;
+      let finalReport = res.summary;
+      let repair: { page: string | null; report: string } | null = null;
       let tests = await testChanges(space, base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
@@ -169,9 +239,19 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         const sp = space;
         ({ review, gate } = await carefulReview({
           taskId: t.id, brief: t.goal, level: t.level, base, report: res.summary, rules: (r) => rulesFor(agentName(r)), space: sp, provider,
-          build: (prompt) => call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior")),
+          build: async (prompt) => {
+            const r = await call({ goal: prompt, brief: t.goal, role: "code", cwd: sp.path, signal: ac.signal, isolated: sp.isolated, onPid }, roleAgent("junior"));
+            const split = splitOutput(r.summary);
+            repair = { page: split.page, report: split.text };
+            return { ...r, summary: split.text };
+          },
           review: (role, prompt, rs) => call({ goal: prompt, brief: t.goal, role: "review", cwd: rs.path, signal: ac.signal, isolated: rs.isolated, onPid }, roleAgent(role)),
-          commit: (m) => sp.commit(branch, m),
+          commit: async (m) => {
+            const changed = await sp.commit(branch, m);
+            if (changed && repair) ({ page, report: finalReport } = repair);
+            repair = null;
+            return changed;
+          },
           gate: runTheGate,
         }));
         ac.signal.throwIfAborted();
@@ -191,11 +271,14 @@ export async function runFleet(o: FleetOptions): Promise<void> {
       ac.signal.throwIfAborted();
       const facts: Facts = { gate, tests, heldOut, report, ...(review && { review }) };
       const stopped = review && review.state !== "passed";
+      res = { ...res, summary: finalReport };
+      facts.report = parseReport(finalReport);
       store.update(t.id, {
         status: review?.state === "failed" ? "failed" : stopped ? "needs-you" : "done",
         error: review?.state === "failed" ? `review: ${review.reason}` : null,
         branch: committed ? branch : null,
         result: res.summary,
+        output: page,
         session,
         facts: JSON.stringify(facts),
         cost_usd: total.costUsd,

@@ -24,6 +24,14 @@ export interface GitHub {
   clone(fullName: string, dest: string): Promise<void>;
 }
 
+/** Stand-in for launch checks: signed in as "smoke", offers no repositories, runs no program, so no real sign-in is read on any platform. */
+export const standinGithub: GitHub = {
+  async user() { return "smoke"; },
+  async signIn() { throw new Error("The launch check has no GitHub sign-in."); },
+  async repos() { return []; },
+  async clone() { throw new Error("The launch check clones nothing."); },
+};
+
 /** gh answers "not logged in" and "token rejected" in words, and exits 1 for a network failure too. */
 export function isSignedOut(stderr: string): boolean {
   return /gh auth login|HTTP 401|Bad credentials|not logged in|authentication token/i.test(stderr);

@@ -18,7 +18,7 @@ test("inbox opens first with the flagged result, the ready pile and a pull-reque
   const { s, done } = await served(8);
   const page = await open(s.url);
   assert.equal(await page.locator("main h1").innerText(), "Inbox");
-  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Proposals", "Team", "Planner", "Spaces", "Code", "Settings"]);
+  assert.deepEqual(await page.locator(".side a .label").allInnerTexts(), ["Inbox", "Proposals", "Outputs", "Team", "Planner", "Spaces", "Code", "Settings"]);
   const rows = await page.locator('[role="option"]').allInnerTexts();
   assert.match(rows[0], /Flagged:\s+feat: add feature 3/);
   assert.equal(rows[1], "Ready pile · 7");
@@ -84,7 +84,7 @@ test("tab goes sidebar, list, detail, actions, and focus shows the 2 px blue rin
   const { s, done } = await served(4);
   const page = await open(s.url);
   const seen: string[] = [];
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 16; i++) {
     await page.keyboard.press("Tab");
     seen.push(await page.evaluate(() => { const e = document.activeElement!; return e.closest("nav") ? "sidebar" : e.closest(".list") ? "list" : e.closest(".detail") ? (e.closest(".actions") ? "actions" : "detail") : "other"; }));
   }
@@ -155,11 +155,14 @@ test("team: columns, filters, empty states", async () => {
   assert.equal(await page.locator("th").count(), 6);
   await s2.close();
 
-  // Everyone finished: the Inbox's done words replace the table.
-  store.db.exec("UPDATE tasks SET status='failed', facts=NULL, branch=NULL");
+  // Everyone finished: the Inbox's done words replace the table, and name the outputs nobody has read yet (A188).
+  store.db.exec("UPDATE tasks SET status='failed', facts=NULL, branch=NULL, finished_at=1");
   const s3 = await startServe({ store, repo: home, home, github: fakeGithub() });
   page = await open(s3.url, { hash: "#team" });
-  assert.equal(await page.locator("main .empty").innerText(), "Nothing needs you. Start a mission?");
+  const n = store.tasks(store.runIds()[0]).length;
+  assert.equal(await page.locator("main .empty").innerText(), `Nothing needs you. ${n} new outputs.`);
+  store.db.exec("UPDATE tasks SET seen=1");
+  await page.waitForFunction(() => document.querySelector("main .empty")?.textContent === "Nothing needs you. Start a mission?");
   await s3.close();
   store.close();
 });

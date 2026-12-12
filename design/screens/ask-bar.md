@@ -1,7 +1,8 @@
 # Ask bar
 
 Pattern: a bar on every screen, opened with ⌘K [A34, A120]
-A question is answered by an agent right under the bar [A134]
+The Planner labels each job Answer, Change or Propose [A185]. An Answer job is read-only and its page appears on Outputs; it starts only where Muster has verified that first, which today can be one candidate: Claude on a Mac with an API key and no managed policy, after a check run just before each Answer passes. Tests show the kernel refusing writes to tracked, ignored and shared Git files and to the home, and connections to a local listener and to a non-HTTPS port; HTTPS (port 443) and name lookup stay open, delegated writes through system services or to an HTTPS host are not covered, the check uses stand-in programs, no real Claude Answer has run yet, and another verified setup may qualify instead); Codex and Gemini are refused, and the output says why an Answer did not run [A189, A192]; right under the bar a loading line becomes the drawn answer in a small sealed frame, with a link to each of the mission's outputs on Outputs [A134, A188]
+A mission with a Change or Propose job opens the Planner; a planned Propose job's output opens its own options on Proposals. Only the explicit "propose ..." entry opens Proposals directly [A188]. Dropping a proposed split in the Planner ends the bar's wait for its answers.
 Muster works out the space from the words; when it cannot tell, it asks the person to pick before anything starts [A17, A135]
 
 | State | Answer |

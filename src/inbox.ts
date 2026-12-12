@@ -33,7 +33,7 @@ function proofLine(f: Facts): string | null {
 }
 
 /** Why a result needs the person, as a sentence; undefined for one that does not. */
-function flagFor(t: Task, f: Facts): string | undefined {
+export function flagFor(t: Task, f: Facts): string | undefined {
   if (f.returned) return `Flagged: ${f.returned}`;
   if (f.review && f.review.state !== "passed") return `Flagged: ${f.review.reason ?? "the review needs you"}.`.replace(/\.\.$/, ".");
   if (f.gate.state === "failed") return "Flagged: the checks fail.";
@@ -44,13 +44,28 @@ function flagFor(t: Task, f: Facts): string | undefined {
 }
 
 /** The text under one heading of the agent's report, or "". */
-function section(report: string, heading: string): string {
-  const m = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?${heading}(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$([\\s\\S]*?)(?=^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:Intent|What changed|Before|Verified|Risk|Not done)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$|(?![\\s\\S]))`, "im").exec(report);
+export function section(report: string, heading: string): string {
+  const m = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?${heading}(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$([\\s\\S]*?)(?=^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:Intent|What changed|Before|After|Verified|Risk|Not done)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$|(?![\\s\\S]))`, "im").exec(report);
   return m?.[1].trim() ?? "";
 }
 
 /** The title of a result's merge commit, and of its row. */
 export const titleOf = (t: Task) => (JSON.parse(t.facts!) as Facts).report.title ?? t.goal;
+
+/**
+ * The headings a change's result is read under, shared by the Inbox and the output page so both say the same. A report saved before Before and After were asked for
+ * (`sides` unset) keeps its Verified under After and has no Before to name, as it always did. A newer one has its own Before and After, or says which it did not give,
+ * and its Verified is the checks apart.
+ */
+export function reportSections(report: string, goal: string, legacy: boolean): (readonly [string, string])[] {
+  return [
+    ["Why", section(report, "Intent") || goal],
+    ["What changed", section(report, "What changed")],
+    ["Before", section(report, "Before") || (legacy ? "" : "The report did not say how it was before.")],
+    ["After", legacy ? section(report, "Verified") : section(report, "After") || "The report did not say how it is now."],
+    ["Checks", legacy ? "" : section(report, "Verified")],
+  ];
+}
 
 function itemFor(t: Task): Item | null {
   if ((t.status !== "done" && t.status !== "needs-you") || t.verdict || activeMerge(t) || !t.branch || !t.facts) return null;
@@ -61,9 +76,8 @@ function itemFor(t: Task): Item | null {
   const r = t.result ?? "";
   const parts: string[] = [];
   if (flag) parts.push(flag);
-  for (const [head, from] of [["Why", "Intent"], ["What changed", "What changed"], ["Before", "Before"], ["After", "Verified"]] as const) {
-    parts.push(`## ${head}\n${(from === "Intent" ? section(r, from) || t.goal : section(r, from)) || ""}`.trimEnd());
-  }
+  const heads = reportSections(r, t.goal, f.report.sides === undefined);
+  for (const [head, text] of heads) parts.push(`## ${head}\n${text}`.trimEnd());
   parts.push(proof);
   const body = parts.filter((p) => !/^## [^\n]+$/.test(p)).join("\n\n");
   return { id: t.id, title: f.report.title ?? t.goal, ...(flag && { flag }), body, proof };

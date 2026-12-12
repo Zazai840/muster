@@ -2,12 +2,18 @@
 // so closing or quitting the window leaves the team running.
 import { app, BrowserWindow, Notification } from "electron";
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync, mkdtempSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { readFileSync, existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { guardFrames } from "./guard.mjs";
 
 const smoke = process.argv.includes("--smoke");
-if (smoke) process.env.MUSTER_HOME = mkdtempSync(join(tmpdir(), "muster-smoke-"));
+if (smoke) {
+  // The launcher (electron/smoke.mjs) owns the disposable folder, the service and the account-free environment; this window only keeps its Electron profile there.
+  const dir = process.env.MUSTER_SMOKE_DIR;
+  if (!dir || !process.env.MUSTER_SMOKE) { console.error("run the launch check with npm run smoke"); process.exit(1); }
+  app.setPath("userData", join(dir, "profile"));
+}
 const home = process.env.MUSTER_HOME || join(homedir(), ".muster");
 const root = join(import.meta.dirname, "..");
 const serveFile = join(home, "serve.json");
@@ -27,7 +33,8 @@ async function alive() {
 async function ensureServe() {
   let s = await alive();
   if (s) return s;
-  spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } }).unref();
+  // The launch check's service is the launcher's, started before this window and stopped by it; the window never starts or stops one there.
+  if (!smoke) spawn("node", [join(root, "bin", "muster"), "serve", "--repo", process.env.MUSTER_REPO || process.cwd()], { detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, MUSTER_HOME: home } }).unref();
   for (let i = 0; i < 100 && !(s = existsSync(serveFile) && (await alive())); i++) await sleep(100);
   if (!s) throw new Error("muster serve did not start; is node 24 or newer on the PATH?");
   return s;
@@ -41,6 +48,8 @@ const url = () => `http://127.0.0.1:${svc.port}/?token=${svc.token}`;
 function openWindow() {
   if (win && !win.isDestroyed()) return win.show();
   win = new BrowserWindow({ width: 1280, height: 800, minWidth: 640, minHeight: 480, title: "Muster", show: !smoke || process.argv.includes("--show") });
+  // A page in an Outputs frame may carry a link; the frame may show its own page and nothing else.
+  guardFrames(win.webContents);
   win.loadURL(url());
   win.on("closed", () => (win = null));
   return win;
@@ -81,8 +90,40 @@ async function listen() {
   }
 }
 
+// The launch check's look at a real Outputs frame: it is sealed, carries nothing that runs or leads away, and a navigation attempt leaves it on its own page.
+async function checkOutputFrame() {
+  const js = (code) => win.webContents.executeJavaScript(code);
+  // The stand-in answered for GitHub, so no real sign-in was read.
+  let user = null;
+  for (let i = 0; i < 50 && user !== "smoke"; i++) {
+    user = await js("fetch('/api/state').then((r) => r.json()).then((s) => s.github?.user ?? null)").catch(() => null);
+    if (user !== "smoke") await sleep(100);
+  }
+  if (user !== "smoke") throw new Error(`the launch check did not run on its GitHub stand-in `);
+  await js("location.hash = '#outputs'");
+  let frame = null;
+  for (let i = 0; i < 50 && !frame; i++) {
+    frame = await js("(() => { const f = document.querySelector('iframe.outframe'); return f && f.srcdoc ? { sandbox: f.getAttribute('sandbox'), srcdoc: f.srcdoc } : null; })()");
+    if (!frame) await sleep(100);
+  }
+  if (!frame) throw new Error("the Outputs screen never showed an output frame");
+  if (frame.sandbox !== "") throw new Error(`the output frame is not sealed (sandbox=${JSON.stringify(frame.sandbox)})`);
+  if (!frame.srcdoc.includes("Smoke output") || !frame.srcdoc.includes("<rect")) throw new Error("the output frame lost the figure it was given");
+  if (/<script|href=["']?http|<a\b/i.test(frame.srcdoc)) throw new Error("the output frame still carries a script or a link");
+  // srcdoc wins over src, so it goes first: what is tried is a real navigation of the frame to the service.
+  await js("(() => { const f = document.querySelector('iframe.outframe'); f.removeAttribute('srcdoc'); f.src = location.origin + '/api/state'; })()");
+  await sleep(800);
+  const urls = win.webContents.mainFrame.frames.map((f) => f.url);
+  if (!urls.length || urls.some((u) => !/^about:(srcdoc|blank)$/.test(u))) throw new Error(`the output frame left its page: ${urls.join(", ")}`);
+}
+
 app.whenReady().then(async () => {
-  svc = await ensureServe();
+  // A launch check that cannot start its service fails at once instead of waiting.
+  try { svc = await ensureServe(); } catch (e) {
+    if (!smoke) throw e;
+    console.error(String(e));
+    return app.exit(1);
+  }
   openWindow();
   if (smoke) {
     // Launch check for CI: the window must reach the Inbox heading, then the app exits.
@@ -90,8 +131,8 @@ app.whenReady().then(async () => {
       for (let i = 0; i < 100; i++) {
         const h = await win.webContents.executeJavaScript("document.querySelector('main h1')?.textContent").catch(() => null);
         if (h === "Inbox") {
-          console.log("SMOKE OK: window shows Inbox");
-          process.kill(svc.pid);
+          await checkOutputFrame();
+          console.log("SMOKE OK: window shows Inbox and a sealed Output frame that cannot leave its page");
           return app.exit(0);
         }
         await sleep(200);
@@ -99,7 +140,6 @@ app.whenReady().then(async () => {
       throw new Error("the window never showed the Inbox");
     } catch (e) {
       console.error(String(e));
-      try { process.kill(svc.pid); } catch {}
       return app.exit(1);
     }
   }

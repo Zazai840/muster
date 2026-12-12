@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { OUTPUT_BRIEF } from "./page.ts";
 
 export const LEVELS = ["quick", "default", "careful"] as const;
 export type Level = (typeof LEVELS)[number];
@@ -25,8 +26,8 @@ export const rulesBlock = (rules?: string) => (rules ? `\n\n--- Repository rules
 export const reportFormat = (level: Level) =>
   `${level === "quick" ? "A report is welcome" : "A report is required"}. Finish your last message with this, and nothing after it:
 Title: <type>(<scope>): <summary>   (type is feat, fix, chore, test, refactor, docs or perf; scope optional)
-${REPORT_HEADINGS.map((h) => `## ${h}`).join("\n")}
-Under Verified, say what you checked and what you could not. Risk is low, medium or high with one sentence.`;
+${REPORT_HEADINGS.flatMap((h) => (h === "Verified" ? ["## Before", "## After", `## ${h}`] : [`## ${h}`])).join("\n")}
+Under Before say how it stood in a sentence, and under After how it is now, each apart from What changed. Under Verified, say what you checked and what you could not. Risk is low, medium or high with one sentence.`;
 
 const HELD_OUT_NOTE = (bar: number) =>
   `Another agent is writing tests from this same brief and you cannot see them. Muster runs them on your work and tells you what share pass; ${Math.round(bar * 100)}% must. Read the brief closely instead of guessing at them.`;
@@ -43,7 +44,7 @@ export interface PromptInput {
 export function buildPrompt(i: PromptInput): string {
   const parts = [i.brief, `--- Muster process ---\n${text(i.level)}`];
   if (i.heldOut) parts.push(HELD_OUT_NOTE(BAR[i.level]));
-  parts.push(reportFormat(i.level));
+  parts.push(OUTPUT_BRIEF, reportFormat(i.level));
   if (i.rules) parts.push(rulesBlock(i.rules).trim());
   if (i.feedback)
     parts.push(
@@ -52,6 +53,10 @@ export function buildPrompt(i: PromptInput): string {
   return parts.join("\n\n");
 }
 
+/** An Answer job reads the project and changes nothing; its words end in the output page. */
+export const buildAnswerPrompt = (brief: string) =>
+  `${brief}\n\n--- Muster: your role ---\nYou answer from the project in front of you. You may read it but not change it: any change fails the job and your answer is thrown away. Give the answer, shown as a page.\n\n${OUTPUT_BRIEF}`;
+
 export const buildTesterPrompt = (brief: string) => `${brief}\n\n--- Muster: your role ---\n${text("tester")}`;
 
 export interface Report {
@@ -59,6 +64,8 @@ export interface Report {
   /** Conventional commit title, when the agent gave one. */
   title?: string;
   missing?: string[];
+  /** Whether the report has a Before or an After heading. Set on every report read since they were asked for; reports saved earlier lack it. */
+  sides?: boolean;
 }
 
 const TITLE_BODY = "(?:feat|fix|chore|test|refactor|docs|perf)(?:\\([^)\\n]+\\))?!?: \\S.*";
@@ -72,8 +79,9 @@ export function parseReport(summary: string): Report {
   const missing = REPORT_HEADINGS.filter(
     (h) => !new RegExp(`^\\s*(?:#{1,6}\\s*|\\*\\*|__)?${h}(?:\\*\\*|__)?\\s*:?\\s*$`, "im").test(summary),
   );
-  if (missing.length === REPORT_HEADINGS.length) return { state: "no report", title };
-  return { state: missing.length ? "incomplete" : "ok", title, missing };
+  const sides = ["Before", "After"].some((h) => new RegExp(`^\\s*(?:#{1,6}\\s*|\\*\\*|__)?${h}(?:\\*\\*|__)?\\s*:?\\s*$`, "im").test(summary));
+  if (missing.length === REPORT_HEADINGS.length) return { state: "no report", title, sides };
+  return { state: missing.length ? "incomplete" : "ok", title, missing, sides };
 }
 
 /** A path that holds tests: a test directory, `*.test.*`, `*.spec.*` or `*_test.*`. */
@@ -108,7 +116,7 @@ export const buildProofReviewPrompt = (brief: string, gate: { cmd?: string; stat
   `${brief}\n\n--- Muster: your role ---\n${ROLE_TEXT.principal}\n${text("reviewer")}\n\nThe code already passed review. Muster ran the project's gate once on the final commit; judge only whether this proves the brief works. A failing or empty run is a verdict of changes.\n\n--- Gate run ---\ncommand: ${gate.cmd}\nstate: ${gate.state}, exit ${gate.exit}\n${gate.tail ?? ""}${rulesBlock(rules)}`;
 
 export const buildFixPrompt = (brief: string, level: Level, findings: string[], rules?: string) =>
-  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\n${reportFormat(level)}${rulesBlock(rules)}`;
+  `${brief}\n\n--- Muster process ---\n${text(level)}\n\n--- Review findings ---\nThe Senior and the Principal reviewed your work and found these. Fix each one, and only these. ${ROLE_TEXT.junior}\n${findings.map((f) => `- ${f}`).join("\n")}\n\n${OUTPUT_BRIEF}\n\n${reportFormat(level)}${rulesBlock(rules)}`;
 
 export interface ReviewRead {
   kind: "pass" | "auto-fix" | "invalid";

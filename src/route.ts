@@ -150,5 +150,6 @@ export async function routeLines(lines: string[], level: Level, env: RouteEnv): 
       })),
     );
   };
-  return (await Promise.all(lines.map(routeOne))).flat();
+  // Each task keeps the person's own typed request, whatever the router rewrote its goal into.
+  return (await Promise.all(lines.map(async (line) => (await routeOne(line)).map((r) => ({ ...r, origin: r.origin ?? parseGoalLine(line, level).goal }))))).flat();
 }

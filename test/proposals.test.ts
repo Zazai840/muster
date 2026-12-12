@@ -77,6 +77,34 @@ test("approving the picked option starts a mission; a held proposal can still be
   await assert.rejects(approveOption({ ...d, start: () => {} }, id, 0, ["web"]), /cannot be approved/);
 });
 
+// Intent: finding proposal-approval-reclassifies-build - approving an option always builds, whatever label the Planner gives the request.
+test("approving an option makes Change jobs even when the Planner labels the request an answer or a proposal", async () => {
+  const { store, d } = setup();
+  const id = await propose(d, "A settings page");
+  const labelling = (kind: string): typeof d.agent => async (c) =>
+    c.role === "plan" ? { summary: JSON.stringify({ jobs: [{ goal: "Build the option", kind }, { goal: "Also draw it", kind: "propose" }] }), costUsd: 0, inputTokens: 0, outputTokens: 0 } : d.agent(c);
+  const r = await approveOption({ ...d, agent: labelling("answer"), start: () => {} }, id, 0, ["web"]);
+  assert.equal(r.kind, "started");
+  const kinds = store.mission((r as { mission: number }).mission)!.jobs.map((j) => j.kind);
+  assert.deepEqual(kinds, ["change", "change"]);
+});
+
+// Intent: finding planned-proposal-project-lost - a planned Propose job's project is kept, so approving its option builds there with no second routing; any other proposal keeps the project pick.
+test("approving a planned proposal builds in its own project; others still ask", async () => {
+  const { store, d } = setup();
+  store.addProject({ name: "api", repo: fixtureRepo([]).dir, aliases: [], spaces: 2 });
+  const options = (await propose(d, "x").then((id) => store.proposal(id)!.versions[0]));
+  const planned = store.addProposal("A settings page", options, "fake", "api");
+  const r = await approveOption({ ...d, start: () => {} }, planned, 0);
+  assert.equal(r.kind, "started");
+  assert.deepEqual(store.mission((r as { mission: number }).mission)!.jobs.map((j) => j.project), ["api"]);
+  assert.deepEqual(store.mission((await approveOption({ ...d, start: () => {} }, store.addProposal("A page", options, "fake", "api"), 0, ["web"]) as { mission: number }).mission)!.jobs.map((j) => j.project), ["api"], "a project named in the request cannot move a planned proposal");
+  const alone = store.addProposal("A settings page", options, "fake");
+  assert.equal((await approveOption({ ...d, start: () => {} }, alone, 0)).kind, "pick", "a standalone proposal is routed or picked as before");
+  const gone = store.addProposal("A settings page", options, "fake", "removed-project");
+  assert.equal((await approveOption({ ...d, start: () => {} }, gone, 0)).kind, "pick", "an unavailable project is picked again");
+});
+
 // Intent: A47 - a proposal that is ready, new or revised, notifies; the Settings switch turns it off.
 test("notices lists a new proposal and a revised one, and honours the switch", async () => {
   process.env.MUSTER_FAKE_MS = "1";

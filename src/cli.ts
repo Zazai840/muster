@@ -13,6 +13,7 @@ import { approve, approveReady, drop, inbox, sendBack } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
 import { routeLines } from "./route.ts";
 import { startServe } from "./serve.ts";
+import { standinGithub } from "./spaces.ts";
 
 const USAGE = `usage:
   muster run <goals.txt> [--agent claude|codex|gemini|fake] [--concurrency N] [--rigor quick|default|careful] [--repo DIR]
@@ -236,7 +237,9 @@ if (cmd === "project") {
 } else if (cmd === "serve") {
   const port = values.port === undefined ? 0 : Number(values.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port must be a number from 0 to 65535, got "${values.port}"`);
-  const s = await startServe({ store, repo, port, agent: values.agent });
+  // A launch check says so, and may then run on nothing but the stand-in: without it the service refuses to start rather than reach for the real tool.
+  if (process.env.MUSTER_SMOKE && !process.env.MUSTER_GITHUB_STANDIN) throw new Error("A launch check needs the GitHub stand-in.");
+  const s = await startServe({ store, repo, port, agent: values.agent, github: process.env.MUSTER_GITHUB_STANDIN ? standinGithub : undefined });
   console.log(`Muster is on ${s.url}`);
   // The service outlives any window: it stops only when told to.
   const stop = async () => {

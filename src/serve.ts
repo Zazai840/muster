@@ -2,11 +2,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join, extname } from "node:path";
-import { Store, activeMerge, musterHome, type Task } from "./db.ts";
+import { Store, activeMerge, musterHome, type Kind, type Task } from "./db.ts";
 import { approve, approveReady, drop, inbox, sendBack, type Item, type Outcome } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
 import { diffOf } from "./diff.ts";
-import { killTask, runFleet, type ProjectMap } from "./fleet.ts";
+import { killTask, runFleet, type FleetOptions, type ProjectMap } from "./fleet.ts";
 import { sharedProvider } from "./space.ts";
 import { sameProcess } from "./proc.ts";
 import type { Facts } from "./checks.ts";
@@ -21,7 +21,8 @@ export interface GithubView {
 }
 const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
 import { AGENTS, type Agent } from "./agents.ts";
-import { askBar, progress, type Counts } from "./mission.ts";
+import { askBar, followUp, progress, type Counts } from "./mission.ts";
+import { outputFor, pageAndWords } from "./output.ts";
 import { approveOption, hold, propose, settleStale, startRevision } from "./proposals.ts";
 
 export interface Settings {
@@ -109,7 +110,7 @@ export interface MissionView {
   goal: string;
   state: "proposed" | "started";
   /** `id` is null while the split waits for approval: no task exists yet. */
-  jobs: { id: number | null; title: string; project: string; state: string }[];
+  jobs: { id: number | null; title: string; project: string; kind: Kind; state: string }[];
   counts: Counts | null;
 }
 
@@ -140,12 +141,15 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     finishedAt: t.finished_at,
   }));
   const row = new Map(team.map((r) => [r.id, r]));
+  const missionOfRun = new Map(store.missions().flatMap((m) => (m.run_id === null ? [] : [[m.run_id, m.id] as const])));
+  // The page itself is fetched on demand: pages can be large and this snapshot goes out on every change.
+  const outputs = tasks.flatMap((t) => outputFor(t, missionOfRun.get(t.run_id) ?? null) ?? []).sort((a, b) => b.at - a.at || b.id - a.id);
   const missions = store.missions().flatMap((m): MissionView[] => {
     if (m.state === "dropped") return [];
-    if (m.state === "proposed") return [{ id: m.id, goal: m.goal, state: "proposed", jobs: m.jobs.map((j) => ({ id: null, title: j.goal, project: j.project!, state: "Proposed" })), counts: null }];
-    const jobs = store.tasks(m.run_id!).map((t) => ({ id: t.id, title: row.get(t.id)!.job, project: t.project!, state: row.get(t.id)!.state }));
+    if (m.state === "proposed") return [{ id: m.id, goal: m.goal, state: "proposed", jobs: m.jobs.map((j) => ({ id: null, title: j.goal, project: j.project!, kind: j.kind ?? "change", state: "Proposed" })), counts: null }];
+    const jobs = store.tasks(m.run_id!).map((t) => ({ id: t.id, title: row.get(t.id)!.job, project: t.project!, kind: t.kind, state: row.get(t.id)!.state }));
     const counts = progress(jobs.map((j) => j.state));
-    // A finished mission leaves the list; its results live in the Inbox and Team [A174].
+    // A finished mission leaves the list; its results live in the Inbox, Outputs and Team [A174].
     return counts.finished ? [] : [{ id: m.id, goal: m.goal, state: "started", jobs, counts }];
   });
   const today = startOfToday();
@@ -154,7 +158,10 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     inbox: box,
     team,
     missions,
+    // Dropped missions are not listed above; a window that started waiting on one learns it is gone from here, whenever it began to wait.
+    droppedMissions: store.missions().filter((m) => m.state === "dropped").map((m) => m.id),
     proposals: store.proposals(),
+    outputs,
     spendToday,
     projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, store.latestRunId()) as Slot[], setup: setups.get(p.name) as SetupView | null })),
     github,
@@ -202,6 +209,8 @@ export interface ServeOptions {
   agents?: Record<string, Agent>;
   /** Where repos come from; tests give a stand-in for the gh command line. */
   github?: GitHub;
+  /** As FleetOptions.policy. */
+  policy?: FleetOptions["policy"];
 }
 
 export interface Serving {
@@ -236,7 +245,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
     const projects: ProjectMap = {};
     for (const t of o.store.tasks(runId)) if (t.project) projects[t.project] = { repo: repoFor(t), spaces: o.store.project(t.project)?.spaces ?? run.concurrency, warm: !!o.store.project(t.project) };
     driving.add(runId);
-    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects })
+    const d = runFleet({ store: o.store, runId, provider: sharedProvider(o.repo), repo: o.repo, agent: o.agents?.[run.agent], agents: o.agents, projects, policy: o.policy })
       .catch(() => {})
       .finally(() => (driving.delete(runId), drivers.delete(d)));
     drivers.add(d);
@@ -337,6 +346,12 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         if (gh.state !== "in") return send(res, 401, { error: "Sign in to GitHub first." });
         return send(res, 200, await git.repos());
       }
+      if (req.method === "GET" && url.pathname === "/api/output") {
+        const t = o.store.task(Number(url.searchParams.get("id")));
+        const page = t && pageAndWords(t);
+        if (!page) return send(res, 404, { error: "That output isn't ready." });
+        return send(res, 200, page);
+      }
       if (req.method === "GET" && url.pathname === "/api/diff") {
         const id = Number(url.searchParams.get("id"));
         const t = o.store.task(id);
@@ -434,6 +449,20 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
         refresh();
         return send(res, 200, r);
+      }
+      if (url.pathname === "/api/outputs/seen") {
+        if (!o.store.task(id)) throw new Error("There is no such output.");
+        o.store.update(id, { seen: 1 });
+        refresh();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/outputs/follow-up") {
+        const agent = (o.agents ?? AGENTS)[agentName];
+        if (!agent) throw new Error(`unknown agent: ${agentName}`);
+        if (body.kind !== "answer" && body.kind !== "change") throw new Error("A follow-up is an answer or a change.");
+        await followUp({ store: o.store, agent, agentName, start }, id, body.kind, String(body.text ?? ""));
+        refresh();
+        return send(res, 200, { ok: true });
       }
       if (url.pathname === "/api/mission/approve" || url.pathname === "/api/mission/drop") {
         if (o.store.mission(id)?.state !== "proposed") throw new Error(`mission ${id} is not waiting for approval`);
