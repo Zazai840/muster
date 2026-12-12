@@ -419,19 +419,19 @@ function sanitize(html) {
   }
   return t.innerHTML;
 }
-// Sanitizing walks the whole page, so a page already prepared is reused by its own text; a few recent pages are kept, the rest are dropped oldest first.
+// Sanitizing walks the whole page, so a prepared page is kept with its job and reused while that job's page is unchanged; a job no longer listed is dropped.
 const docs = new Map();
-const frameDoc = (html) => {
-  let d = docs.get(html);
-  if (d === undefined) {
-    d = frameDocOf(html);
-    docs.set(html, d);
-    if (docs.size > 24) docs.delete(docs.keys().next().value);
-  }
-  return d;
+const frameDoc = (id, html) => {
+  const kept = docs.get(id);
+  if (kept && kept.html === html) return kept.doc;
+  const doc = frameDocOf(html);
+  docs.set(id, { html, doc });
+  const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
+  for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);
+  return doc;
 };
 const frameDocOf = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
-const frameFor = (title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${esc(frameDoc(page))}"></iframe>`;
+const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${esc(frameDoc(id, page))}"></iframe>`;
 
 // A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
 const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
@@ -481,7 +481,7 @@ function renderOutputs() {
   patch("o-head", `<h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${cur.note ? `<p class="verdict ${cur.state}" role="status">${esc(cur.note)}</p>` : ""}`);
   const page = o.pages[pageKey(cur.id)];
   // Muster's own note is above the frame, so what the agent drew can never read as the verdict.
-  patch("o-frame", typeof page === "string" ? frameFor(cur.title, page) + textAlt(cur.id)
+  patch("o-frame", typeof page === "string" ? frameFor(cur.id, cur.title, page) + textAlt(cur.id)
     : page ? `<p class="err" role="alert">The page couldn't be loaded.</p><div class="actions"><button class="glass" data-oact="reload"${dis}>Try again</button></div>`
     : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`);
   const asking = o.asking === cur.id;
@@ -582,7 +582,7 @@ function renderAsk() {
     answers.forEach((x) => {
       loadPage(x.id);
       const page = S.out.pages[pageKey(x.id)];
-      const html = typeof page === "string" ? frameFor(x.title, page, "askframe") + textAlt(x.id)
+      const html = typeof page === "string" ? frameFor(x.id, x.title, page, "askframe") + textAlt(x.id)
         : page ? `<p class="err" role="alert">The answer couldn't be loaded.</p><div class="actions"><button type="button" class="glass" data-ask-retry="${x.id}">Try again</button></div>`
         : `<div role="status" aria-label="Loading"><div class="skel-row"></div></div>`;
       // A slot is never moved once placed (moving a frame reloads it): a new answer goes after those already there.

@@ -49,14 +49,24 @@ function sized(tag: string, attrs: string): boolean {
 /** Selectors a page's own stylesheet hides outright (display none, visibility hidden, opacity 0): simple class, id and tag selectors only. */
 function hiddenBySheet(html: string): { classes: Set<string>; ids: Set<string>; tags: Set<string> } {
   const hid = { classes: new Set<string>(), ids: new Set<string>(), tags: new Set<string>() };
-  for (const sheet of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi))
-    for (const rule of sheet[1].matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-      if (!HIDDEN.test(rule[2])) continue;
-      for (const sel of rule[1].split(",").map((x) => x.trim())) {
-        const m = /^(\.|#)?([\w-]+)$/.exec(sel);
-        if (m) (m[1] === "." ? hid.classes : m[1] === "#" ? hid.ids : hid.tags).add(m[2].toLowerCase());
-      }
+  for (const sheet of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+    // One left-to-right pass over braces: an unclosed rule ends the sheet instead of being rescanned.
+    const css = sheet[1];
+    let i = 0;
+    while (i < css.length) {
+      const open = css.indexOf("{", i);
+      if (open < 0) break;
+      const close = css.indexOf("}", open);
+      if (close < 0) break;
+      const selectors = css.slice(i, open).replace(/^[^{}]*\}/, "");
+      if (HIDDEN.test(css.slice(open + 1, close)))
+        for (const sel of selectors.split(",").map((x) => x.trim())) {
+          const m = /^(\.|#)?([\w-]+)$/.exec(sel);
+          if (m) (m[1] === "." ? hid.classes : m[1] === "#" ? hid.ids : hid.tags).add(m[2].toLowerCase());
+        }
+      i = close + 1;
     }
+  }
   return hid;
 }
 
@@ -65,12 +75,13 @@ function hiddenBySheet(html: string): { classes: Set<string>; ids: Set<string>; 
  * With `labels`, figure titles, descriptions and labels (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader.
  * Without, only what is drawn is counted. Work is linear: ancestor facts are counters, and input past `WALK_CAP` is not read.
  */
-function walk(html: string, labels: boolean): { text: string; shapes: number } {
+function walk(html: string, labels: boolean, useSheet = true): { text: string; shapes: number } {
   html = html.slice(0, WALK_CAP);
   const out = { text: "", shapes: 0 };
   const stack: { tag: string; off: boolean; defs: boolean; svg: boolean }[] = [];
   let offN = 0, defsN = 0, svgN = 0;
-  const sheet = /<style\b/i.test(html) ? hiddenBySheet(html) : null;
+  const sheet = useSheet && /<style\b/i.test(html) ? hiddenBySheet(html) : null;
+  const ids = new Set<string>(), uses: string[] = [];
   const gone = new RegExp(`^(?:${GONE}|canvas${labels ? "" : `|${UNDRAWN}`})$`);
   const isDefs = new RegExp(`^(?:${DEFS})$`);
   const open = new Map<string, number>();
@@ -90,6 +101,7 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
     }
     const cls = /\bclass\s*=\s*["']([^"']*)/i.exec(attrs)?.[1].toLowerCase().split(/\s+/) ?? [];
     const id = /\bid\s*=\s*["']([^"']*)/i.exec(attrs)?.[1].toLowerCase();
+    if (id && !offN) ids.add(id);
     const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0)) || !!(sheet && (sheet.tags.has(tag) || cls.some((c) => sheet.classes.has(c)) || (id && sheet.ids.has(id))));
     if (!offN && !hidden) {
       if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => x[1] ?? x[2]).join(" ")} `;
@@ -97,7 +109,7 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
       const inSvg = svgN > 0 || tag === "svg";
       if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
       // A local reference (`<use href="#shape">`) draws what it points at, which the window allows.
-      if (drawable && inSvg && tag === "use" && /\b(?:xlink:)?href\s*=\s*["']#[\w-]/i.test(attrs)) out.shapes++;
+      if (drawable && inSvg && tag === "use") { const to = /\b(?:xlink:)?href\s*=\s*["']#([\w-]+)/i.exec(attrs)?.[1]; if (to) uses.push(to.toLowerCase()); }
       if (drawable && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;
       if (labels && tag === "br") out.text += "\n\n";
     }
@@ -109,6 +121,8 @@ function walk(html: string, labels: boolean): { text: string; shapes: number } {
     }
   }
   if (!offN) out.text += html.slice(at);
+  // A reference draws only what it points at: one to nothing in this fragment draws nothing.
+  out.shapes += uses.filter((u) => ids.has(u)).length;
   return out;
 }
 
@@ -126,7 +140,8 @@ export function plainText(html: string): string {
  * Anything it cannot know (a stylesheet may still hide words) is why the window always keeps the answer's words readable beside the frame.
  */
 export function drawsSomething(html: string): boolean {
-  const r = walk(html, false);
+  // Not the page's own stylesheet: whether a rule wins the cascade is the browser's to say, so a page is never dropped on that guess.
+  const r = walk(html, false, false);
   return r.shapes > 0 || decode(r.text.replace(/<[^>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
 }
 

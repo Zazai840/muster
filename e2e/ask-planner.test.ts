@@ -367,9 +367,29 @@ test("a split dropped before the ask answers does not leave the bar waiting", as
   });
   await ask(page, `@web show me one; ${Array.from({ length: 11 }, (_, i) => `job number ${i + 1}`).join("; ")}`);
   await page.waitForFunction(() => fetch("/api/state").then((x) => x.json()).then((st) => st.droppedMissions.length === 1));
-  await new Promise((r) => setTimeout(r, 500));
+  // The window clears its input in the same step that installs the watch and draws the bar, so an empty input says the ask's answer was consumed.
+  await page.waitForFunction(() => (document.querySelector("#ask-text") as HTMLInputElement | null)?.value === "");
   assert.equal(await page.getByRole("status", { name: "Working on it" }).count(), 0, "the bar kept waiting on a dropped split");
   assert.equal(await page.getByRole("button", { name: "Approve split" }).count(), 0);
+});
+
+// Intent: finding output-reprocesses-markup - a page already prepared for its job is not cleaned again when the window redraws for unrelated changes.
+test("an unchanged page is prepared once however often the window redraws", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", [30, 31].map((n) => ({ goal: `show ${n}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [a, b] = store.tasks(run).map((x) => x.id);
+  store.update(a, { status: "done", finished_at: 5, result: "one", output: "<h1>One</h1><svg viewBox='0 0 9 9'><rect width='9' height='9'/></svg>" });
+  const page = await open(s.url, { hash: "#outputs" });
+  await page.addInitScript(() => { (window as any).prepared = 0; const make = document.createElement.bind(document); document.createElement = ((n: string, o?: any) => ((n === "template" && ((window as any).prepared += 1)), make(n, o))) as any; });
+  await page.reload();
+  await page.locator("iframe.outframe").waitFor();
+  const before = await page.evaluate(() => (window as any).prepared);
+  assert.ok(before >= 1);
+  for (let i = 0; i < 4; i++) { store.update(b, { cost_usd: i + 1 }); await new Promise((r) => setTimeout(r, 150)); }
+  await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((st) => st.team.some((x: any) => x.id && x.cost >= 4)));
+  assert.equal(await page.evaluate(() => (window as any).prepared), before, "the page was cleaned again on a redraw");
+  store.close();
 });
 
 // Intent: finding output-flag-disagrees-with-inbox - an output page fetched while a result needs the person is fetched again once it is decided, never served from the old state.

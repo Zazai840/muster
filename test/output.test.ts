@@ -1,16 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
-import { answerRefusal, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
+import { answerRefusal, claudeAgent, codexAgent, codexAnswerHome, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
 import { fixtureRepo } from "./helpers.ts";
-import { OUTPUT_BRIEF, outputFor, pageFor, splitOutput, type EndState } from "../src/output.ts";
+import { OUTPUT_BRIEF, outputFor, pageAndWords, pageFor, splitOutput, type EndState } from "../src/output.ts";
 import { drawsSomething, plainText } from "../src/page.ts";
-import { section, sendBack } from "../src/inbox.ts";
+import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt } from "../src/rigor.ts";
 
@@ -117,6 +117,35 @@ test("a report's Before and After are read apart", () => {
   const r = "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## After\nfast\n## Verified\nran";
   assert.deepEqual([section(r, "Before"), section(r, "After"), section(r, "What changed")], ["slow", "fast", "it"]);
   assert.match(buildPrompt({ brief: "b", level: "default", heldOut: false }), /## Before\n## After\n## Verified/);
+});
+
+// Intent: finding change-output-lacks-before-after - the Inbox shows the report's real Before and After apart from its checks; a report from before After was asked for keeps Verified under After.
+for (const [name, report, want] of [
+  ["explicit", "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## After\nfast\n## Verified\nran 5", ["## Before\nslow", "## After\nfast", "## Checks\nran 5"]],
+  ["legacy", "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## Verified\nran 5", ["## Before\nslow", "## After\nran 5"]],
+] as const)
+  test(`the Inbox reads Before and After from a ${name} report`, () => {
+    const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+    const run = store.createRoutedRun("fake", 1, "", [{ goal: "add a limiter", kind: "change", level: "default", project: "web", base: null, route: { how: "assigned" as const, why: "t" } }]);
+    const id = store.tasks(run)[0].id;
+    store.update(id, { status: "done", finished_at: 5, branch: "muster/x", facts: FACTS, result: `Title: feat: add a limiter\n${report}` });
+    const body = inbox(store, run).ready[0].body;
+    for (const w of want) assert.ok(body.includes(w), w);
+    if (name === "explicit") assert.ok(!body.includes("## After\nran 5"), "the checks are not the After");
+    store.close();
+  });
+
+// Intent: finding page-can-omit-answer - a report with neither After nor What changed says so in the fallback instead of leaving After out.
+test("the fallback page says when the report gave no After", () => {
+  const page = pageFor(task({ status: "done", finished_at: 5, facts: FACTS, result: "Title: feat: x\n## Intent\nwhy" }))!;
+  assert.match(page, /The report did not say how it is now\./);
+});
+
+// Intent: finding page-can-omit-answer - a page with a drawing and no words of its own still has readable words beside it: Muster's own summary of the job.
+test("a bare drawing's words are Muster's summary of the job", () => {
+  const w = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: "<svg viewBox='0 0 9 9'><rect width='9' height='9'/></svg>" }))!;
+  assert.match(w.html, /<svg/);
+  assert.match(w.words, /\w{3}/);
 });
 
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
@@ -301,9 +330,16 @@ test("the window's installed frame guard cancels a child frame's navigation even
 
 // Intent: finding page-can-omit-answer - a page counts as drawn only when something reaches the screen: an empty canvas, a zero-size or non-svg shape, hidden words and a lone svg title do not.
 test("a page that draws nothing visible is not a page", () => {
-  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>", "<style>.x{display:none}</style><p class='x'>secret</p>", "<style>#a { visibility: hidden }</style><p id=\"a\">secret</p>", "<svg><defs><symbol id='a'><circle r='5'/></symbol></defs></svg>"];
+  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>", "<svg><use href='#missing'/></svg>", "<svg><defs><symbol id='a'><circle r='5'/></symbol></defs></svg>"];
   const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>", "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>", "<svg><defs><g id=\"a\"><path d='M0 0L9 9'/></g></defs><use xlink:href=\"#a\"/></svg>"];
   for (const h of nothing) assert.equal(drawsSomething(h), false, h);
+  // A stylesheet rule may or may not win the cascade; that is the browser to say. Such a page is kept, and its hidden words stay out of a follow-up.
+  const styled = "<style>.x{display:none}</style><p class='x'>secret</p><p>shown</p>";
+  assert.equal(drawsSomething("<style>.x{display:none}</style><p class='x'>secret</p>"), true);
+  assert.equal(plainText(styled), "shown");
+  const t0 = Date.now();
+  plainText("<style>" + "a{".repeat(100_000) + "</style><p>x</p>");
+  assert.ok(Date.now() - t0 < 1000, "an unclosed rule is not rescanned");
   for (const h of something) assert.equal(drawsSomething(h), true, h);
   assert.equal(splitOutput("<muster-output><canvas></canvas></muster-output>\nAnswer: 4").page, null);
   const use = "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>";
@@ -431,7 +467,9 @@ test("a Codex Answer gets a scratch home with only the sign-in", async () => {
   try {
     const ctx = { goal: "g", cwd: tmpdir(), signal: new AbortController().signal, isolated: true, onPid: () => {} };
     assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: auth.json link");
-    assert.equal(existsSync(readFileSync(seen, "utf8").trim()), false, "the scratch home is gone once the run ends, so no sign-in copy is left behind");
+    assert.equal(readFileSync(seen, "utf8").trim(), codexAnswerHome());
+    assert.equal(readFileSync(join(codexAnswerHome(), "auth.json"), "utf8"), "{}", "the link reads the real sign-in file; no copy of it exists");
+    assert.equal(lstatSync(join(codexAnswerHome(), "auth.json")).isSymbolicLink(), true);
     assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
   } finally {
     delete process.env.SEEN;

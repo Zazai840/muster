@@ -88,7 +88,7 @@ function fallbackPage(t: Task, state: EndState): string {
     .join("");
   const paras = (text: string) => text.slice(0, WORDS_CAP).split(/\n{2,}/).map((p) => `<p>${esc(p.replace(/^#+\s*/gm, "").trim())}</p>`).join("");
   // A change reads Why, then Before and After of the change itself, then the checks apart; an answer is plain words.
-  const sections = t.kind === "change" && f ? ([["Why", section(r, "Intent") || t.goal], ["Before", section(r, "Before") || "The report did not say how it was before."], ["After", section(r, "After") || section(r, "What changed")], ["Checks", section(r, "Verified")]] as const).filter(([, x]) => x) : [];
+  const sections = t.kind === "change" && f ? ([["Why", section(r, "Intent") || t.goal], ["Before", section(r, "Before") || "The report did not say how it was before."], ["After", section(r, "After") || section(r, "What changed") || "The report did not say how it is now."], ["Checks", section(r, "Verified")]] as const).filter(([, x]) => x) : [];
   const body = state === "failed" ? paras(`${t.error || "The agent stopped."} Ask again from the bar to retry.`)
     : state === "stopped" ? paras("You stopped this job before it finished.")
     : empty ? paras("The agent finished without giving an answer. Ask again from the bar to retry.")
@@ -108,7 +108,9 @@ export function pageAndWords(t: Task): { html: string; words: string } | null {
   if (!state) return null;
   if (t.output && drawsSomething(t.output)) {
     const said = t.result?.trim() ?? "", drawn = plainText(t.output);
-    return { html: t.output, words: [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n").slice(0, WORDS_CAP) };
+    // A page can draw yet say nothing a reader could use (a bare diagram, or one a stylesheet blanks): Muster's own summary of the job is the words then.
+    const words = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n") || plainText(fallbackPage(t, state));
+    return { html: t.output, words: words.slice(0, WORDS_CAP) };
   }
   return { html: fallbackPage(t, state), words: "" };
 }

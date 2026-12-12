@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
@@ -297,18 +297,23 @@ const codexRun = (ctx: AgentCtx, env?: NodeJS.ProcessEnv) =>
 
 /**
  * An Answer runs with a scratch Codex home holding only a link to the sign-in, so no configured server, profile or hook is there to reach outside the read-only sandbox.
- * The link, not a copy: no password-equivalent file outlives a crash here, and a token Codex refreshes is written to the real file.
+ * The link, not a copy: no password-equivalent file is written, and a refreshed token lands in the real file. Every Answer shares this one home, so Codex's own lock
+ * on a refresh (kept under its home) covers Answers together; it does not cover the person's own Codex session, which uses another home.
  */
+export const codexAnswerHome = () => join(tmpdir(), `muster-codex-answer-${process.getuid?.() ?? "u"}`);
 export const codexAgent: Agent = async (ctx) => {
   if (ctx.role !== "answer") return codexRun(ctx);
-  const scratch = mkdtempSync(join(tmpdir(), "muster-codex-"));
-  try {
-    const auth = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
-    if (existsSync(auth)) symlinkSync(auth, join(scratch, "auth.json"));
-    return await codexRun(ctx, { CODEX_HOME: scratch });
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+  const home = codexAnswerHome();
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const auth = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
+  const link = join(home, "auth.json");
+  let current: string | null = null;
+  try { current = readlinkSync(link); } catch {}
+  if (current !== (existsSync(auth) ? auth : null)) {
+    rmSync(link, { force: true });
+    if (existsSync(auth)) symlinkSync(auth, link);
   }
+  return codexRun(ctx, { CODEX_HOME: home });
 };
 
 /** Gemini CLI: `gemini -p`, JSON output with per-model token stats. No price is reported. */

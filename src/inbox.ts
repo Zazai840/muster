@@ -61,9 +61,10 @@ function itemFor(t: Task): Item | null {
   const r = t.result ?? "";
   const parts: string[] = [];
   if (flag) parts.push(flag);
-  for (const [head, from] of [["Why", "Intent"], ["What changed", "What changed"], ["Before", "Before"], ["After", "Verified"]] as const) {
-    parts.push(`## ${head}\n${(from === "Intent" ? section(r, from) || t.goal : section(r, from)) || ""}`.trimEnd());
-  }
+  // A report from before After was asked for has none: its Verified stands under After, as it always did; with an After, Verified is the checks apart.
+  const hasAfter = section(r, "After") !== "";
+  const heads = [["Why", section(r, "Intent") || t.goal], ["What changed", section(r, "What changed")], ["Before", section(r, "Before")], ["After", hasAfter ? section(r, "After") : section(r, "Verified")], ["Checks", hasAfter ? section(r, "Verified") : ""]] as const;
+  for (const [head, text] of heads) parts.push(`## ${head}\n${text}`.trimEnd());
   parts.push(proof);
   const body = parts.filter((p) => !/^## [^\n]+$/.test(p)).join("\n\n");
   return { id: t.id, title: f.report.title ?? t.goal, ...(flag && { flag }), body, proof };
