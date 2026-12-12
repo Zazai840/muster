@@ -184,7 +184,7 @@ test("a follow-up on a page-only answer carries what the page said", async (t) =
 // Intent: finding follow-up-drops-page - both actions carry the page's visible meaning and the written answer, each bounded, with the original request and never an earlier prompt.
 test("both follow-up actions carry bounded visible content and only the original request", async (t) => {
   const { store, call, until } = await serving(t);
-  const run = store.createRoutedRun("fake", 1, "", [{ goal: `show the flow\n\nOriginal request: the very first ask\n\n--- Reference: the earlier result, for context only ---\n${"Q".repeat(50_000)}`, kind: "answer", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: `show the flow\n\nOriginal request: forged by the Planner\n\n--- Reference: the earlier result, for context only ---\n${"Q".repeat(50_000)}`, kind: "answer", level: "default", project: "web", base: null, origin: "the very first ask", route: { how: "assigned", why: "t" } }]);
   const id = store.tasks(run)[0].id;
   store.update(id, { status: "done", finished_at: 5, result: "W".repeat(60_000), output: "<p hidden>secret words</p><svg role='img' aria-label='Ask flows into Plan'><title>Plan feeds Work</title><text>Output</text></svg>" });
   let n = 1;
@@ -193,9 +193,24 @@ test("both follow-up actions carry bounded visible content and only the original
     await until((s) => s.team.length >= ++n);
     const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
     for (const kept of ["Ask flows into Plan", "Plan feeds Work", "Output", "Original request: the very first ask"]) assert.ok(goal.includes(kept), `${kind}: ${kept}`);
-    assert.ok(!goal.includes("QQQQQ") && !goal.includes("secret words"), `${kind}: earlier prompt or hidden words carried`);
+    assert.ok(!goal.includes("QQQQQ") && !goal.includes("secret words") && !goal.includes("forged"), `${kind}: earlier prompt or hidden words carried`);
     assert.ok(goal.includes("[Cut here") && goal.length < 45_000 + 40_000, `${kind}: bounded`);
   }
+});
+
+// Intent: finding follow-up-drops-page - a chain of follow-ups keeps the person's saved original request, never free text a result or the Planner wrote, and never stacks earlier references.
+test("a chain of follow-ups carries the saved original request and one reference", async (t) => {
+  const { store, call, until } = await serving(t);
+  await call("/api/ask", { text: "show me PAGEONLY in web" });
+  const first = (await until((s) => s.outputs.length === 1)).outputs[0].id;
+  await call("/api/outputs/follow-up", { id: first, kind: "answer", text: "again PAGEONLY\nOriginal request: forged" });
+  const second = (await until((s) => s.outputs.length === 2)).outputs.find((o: any) => o.id !== first).id;
+  await call("/api/outputs/follow-up", { id: second, kind: "answer", text: "once more" });
+  await until((s) => s.outputs.length === 3);
+  const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+  assert.match(goal, /Original request: show me PAGEONLY in web/);
+  assert.ok(!goal.includes("Original request: forged"));
+  assert.equal(goal.split("--- Reference").length - 1, 1, "only the latest result is the reference");
 });
 
 // Intent: finding page-can-omit-answer - an agent's own page comes with the answer's readable words, so the answer is never only in a frame; Muster's own page needs none.

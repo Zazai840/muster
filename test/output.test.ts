@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
@@ -10,7 +10,7 @@ import { LocalProvider, currentCommit } from "../src/space.ts";
 import { fixtureRepo } from "./helpers.ts";
 import { OUTPUT_BRIEF, outputFor, pageFor, splitOutput, type EndState } from "../src/output.ts";
 import { drawsSomething, plainText } from "../src/page.ts";
-import { sendBack } from "../src/inbox.ts";
+import { section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt } from "../src/rigor.ts";
 
@@ -19,7 +19,7 @@ const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 
 const task = (over: Partial<Task>): Task => ({
   id: 1, run_id: 1, goal: "add a limiter", level: "default", facts: null, status: "pending", branch: null, attempt: 1, cost_usd: null, input_tokens: null, output_tokens: null,
   result: null, error: null, agent_pid: null, agent_started: null, kill_requested: 0, project: "web", base: null, route: null, space: null, verdict: null, decided_at: null,
-  session: null, parent: null, merging: null, started_at: 1, finished_at: null, kind: "change", output: null, seen: 0, proposal: null, ...over,
+  session: null, parent: null, merging: null, started_at: 1, finished_at: null, kind: "change", output: null, seen: 0, proposal: null, origin: null, ...over,
 });
 
 const BAD_GATE = JSON.stringify({ ...JSON.parse(FACTS), gate: { state: "failed", tail: "# fail 2" } });
@@ -112,6 +112,13 @@ test("a returned merge shows a host-written note, never its raw reason", () => {
   assert.doesNotMatch(JSON.stringify([o, pageFor(task({ status: "done", finished_at: 5, facts }))]), /<<<<<<<|secret/);
 });
 
+// Intent: finding change-output-lacks-before-after - the report asks for Before and After apart, and an explicit After is never read as part of Before.
+test("a report's Before and After are read apart", () => {
+  const r = "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## After\nfast\n## Verified\nran";
+  assert.deepEqual([section(r, "Before"), section(r, "After"), section(r, "What changed")], ["slow", "fast", "it"]);
+  assert.match(buildPrompt({ brief: "b", level: "default", heldOut: false }), /## Before\n## After\n## Verified/);
+});
+
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
 test("the fallback page keeps every paragraph of a long answer", () => {
   const paras = Array.from({ length: 9 }, (_, i) => `Paragraph ${i + 1} ${"word ".repeat(120)}`.trim());
@@ -143,12 +150,13 @@ test("jobs that really end each way through the fleet have exactly one output wi
     ["show SNEAK", "answer", "default", "failed", /read-only space/],
     ["show SNEAKLOG", "answer", "default", "failed", /read-only space/],
     ["propose a limiter screen", "propose", "default", "done"],
+    ["propose a FAIL screen", "propose", "default", "failed", /fake agent asked to fail/],
     ["add a careful thing", "change", "careful", "needs-you", /Flagged/],
     ["stop me", "change", "default", "stopped", /You stopped/],
   ];
   const run = store.createRoutedRun("fake", 3, base, cases.map(([goal, kind, level]) => ({ goal, kind, level, project: "web", base, route: { how: "assigned" as const, why: "t" } })));
   const ids = store.tasks(run).map((t) => t.id);
-  assert.match(killTask(store, ids[10]), /killed/);
+  assert.match(killTask(store, ids[11]), /killed/);
   await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: fakeAgent, projects: { web: { repo: fx.dir, spaces: 3, warm: false } } });
   const { outputs } = snapshot(store, DEFAULT_SETTINGS);
   assert.equal(outputs.length, cases.length, "one output per job");
@@ -293,11 +301,24 @@ test("the window's installed frame guard cancels a child frame's navigation even
 
 // Intent: finding page-can-omit-answer - a page counts as drawn only when something reaches the screen: an empty canvas, a zero-size or non-svg shape, hidden words and a lone svg title do not.
 test("a page that draws nothing visible is not a page", () => {
-  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>"];
-  const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>"];
+  const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>", "<style>.x{display:none}</style><p class='x'>secret</p>", "<style>#a { visibility: hidden }</style><p id=\"a\">secret</p>", "<svg><defs><symbol id='a'><circle r='5'/></symbol></defs></svg>"];
+  const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>", "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>", "<svg><defs><g id=\"a\"><path d='M0 0L9 9'/></g></defs><use xlink:href=\"#a\"/></svg>"];
   for (const h of nothing) assert.equal(drawsSomething(h), false, h);
   for (const h of something) assert.equal(drawsSomething(h), true, h);
   assert.equal(splitOutput("<muster-output><canvas></canvas></muster-output>\nAnswer: 4").page, null);
+  const use = "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>";
+  assert.equal(splitOutput(`<muster-output>${use}</muster-output>\nAnswer: 4`).page, use, "a figure drawn only through a local reference stays a page");
+});
+
+// Intent: finding output-reprocesses-markup - reading a page takes time in proportion to its size, however deeply its tags nest, and a block past the cap is not read whole.
+test("reading a deeply nested or huge page stays fast", () => {
+  const deep = "<div>".repeat(40_000) + "x" + "</div>".repeat(40_000);
+  const t0 = Date.now();
+  assert.equal(drawsSomething(deep), true);
+  assert.match(plainText(deep), /x/);
+  plainText("<i>".repeat(60_000) + "</b>".repeat(60_000));
+  plainText("<p>" + "word ".repeat(2_000_000) + "</p>");
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });
 
 // Intent: finding output-flag-disagrees-with-inbox - a result the person sent back (through the Inbox, which starts a redo) no longer says it needs them, and says what happened.
@@ -316,6 +337,13 @@ test("a sent-back result's output leaves Needs you and its page is fetched again
   assert.deepEqual([after.state, after.note], ["done", "You sent this back."]);
   assert.doesNotMatch(pageFor(store.task(id)!)!, /Needs you/);
   assert.equal(outputFor(store.task(r.newId!)!), null, "the redo has no output until it ends");
+  // The redo then finishes: the person still has exactly one output for the job, the redo's, and the sent-back one stays decided.
+  await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent: fakeAgent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } } });
+  const redo = outputFor(store.task(r.newId!)!);
+  assert.ok(redo, "the finished redo has an output");
+  assert.equal(snapshot(store, DEFAULT_SETTINGS).outputs.filter((o) => [id, r.newId].includes(o.id)).length, 2, "the sent-back result and its redo each show once");
+  assert.match(pageFor(store.task(r.newId!)!)!, /<h1>|<svg/);
+  assert.equal(outputFor(store.task(id)!)!.note, "You sent this back.");
   store.close();
 });
 
@@ -370,17 +398,22 @@ test("the readable text of a page drops hidden words and keeps figure meaning", 
   for (const k of ["Plan feeds Work", "Ask then Plan", "Output", "Seen"]) assert.ok(t.includes(k), k);
 });
 
-// Intent: finding answer-space-not-read-only - Claude refuses an Answer where a managed policy adds hooks or servers, or cannot be read; Gemini always refuses; Codex and a clean Claude run.
+// Intent: finding answer-space-not-read-only - any managed Claude file or fragment, or any system Codex file, refuses an Answer; Gemini always refuses; a clean machine runs.
 test("an Answer is refused where its read-only boundary cannot be enforced", () => {
   const dir = mkdtempSync(join(tmpdir(), "muster-policy-"));
   const write = (name: string, body: string) => (writeFileSync(join(dir, name), body), join(dir, name));
-  assert.equal(answerRefusal("claude", [join(dir, "none.json")]), null);
-  assert.equal(answerRefusal("claude", [write("ok.json", '{"model":"x"}')]), null);
-  assert.match(answerRefusal("claude", [write("hooks.json", '{"hooks":{}}')])!, /managed Claude policy/);
-  assert.match(answerRefusal("claude", [write("mcp.json", '{"mcpServers":{}}')])!, /managed Claude policy/);
-  assert.match(answerRefusal("claude", [write("bad.json", "{")])!, /could not be read/);
+  const none = [join(dir, "none.json")];
+  assert.equal(answerRefusal("claude", none, none), null);
+  assert.equal(answerRefusal("codex", none, none), null);
+  assert.match(answerRefusal("claude", [write("ok.json", '{"model":"x"}')], none)!, /managed Claude policy/);
+  const frag = join(dir, "managed-settings.d");
+  mkdirSync(frag);
+  assert.equal(answerRefusal("claude", [frag], none), null, "an empty fragment folder holds no policy");
+  writeFileSync(join(frag, "10-hooks.json"), '{"hooks":{}}');
+  assert.match(answerRefusal("claude", [frag], none)!, /managed Claude policy/);
+  assert.match(answerRefusal("codex", none, [write("config.toml", "[mcp_servers.x]")])!, /system Codex configuration/);
+  assert.equal(answerRefusal("codex", [write("c.json", "{}")], none), null, "Claude policy does not stop Codex");
   assert.match(answerRefusal("gemini")!, /cannot be kept read-only/);
-  assert.equal(answerRefusal("codex"), null);
 });
 
 // Intent: finding answer-space-not-read-only - a Codex Answer runs with a scratch home that holds the sign-in and no config; other roles keep the person's own home.
@@ -389,15 +422,19 @@ test("a Codex Answer gets a scratch home with only the sign-in", async () => {
   writeFileSync(join(home, "auth.json"), "{}");
   writeFileSync(join(home, "config.toml"), "[mcp_servers.x]\ncommand='x'\n");
   const bin = join(mkdtempSync(join(tmpdir(), "muster-bin-")), "codex");
-  writeFileSync(bin, `#!/bin/sh\nfiles=$(ls "$CODEX_HOME" | tr '\\n' ' ')\nprintf '{"item":{"type":"agent_message","text":"home: %s"}}\\n' "$files"\n`, { mode: 0o755 });
+  writeFileSync(bin, `#!/bin/sh\nfiles=$(ls "$CODEX_HOME" | tr '\\n' ' ')\n[ -L "$CODEX_HOME/auth.json" ] && kind=link\necho "$CODEX_HOME" > "$SEEN"\nprintf '{"item":{"type":"agent_message","text":"home: %s%s"}}\\n' "$files" "$kind"\n`, { mode: 0o755 });
   const save = [process.env.MUSTER_CODEX_BIN, process.env.CODEX_HOME];
   process.env.MUSTER_CODEX_BIN = bin;
   process.env.CODEX_HOME = home;
+  const seen = join(home, "seen.txt");
+  process.env.SEEN = seen;
   try {
     const ctx = { goal: "g", cwd: tmpdir(), signal: new AbortController().signal, isolated: true, onPid: () => {} };
-    assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: auth.json ");
+    assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: auth.json link");
+    assert.equal(existsSync(readFileSync(seen, "utf8").trim()), false, "the scratch home is gone once the run ends, so no sign-in copy is left behind");
     assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
   } finally {
+    delete process.env.SEEN;
     for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }
 });

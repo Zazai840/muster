@@ -352,6 +352,26 @@ test("the bar's wait follows the confirmed state of a dropped split", async (t) 
   await page.waitForFunction(() => (document.querySelector("#ask-out")?.textContent ?? "") === "");
 });
 
+// Intent: finding ask-watch-after-drop - a split dropped before the ask's own answer reaches the window (so the window never saw it listed) still ends the wait.
+test("a split dropped before the ask answers does not leave the bar waiting", async (t) => {
+  const s = await served(t, 12);
+  const page = await open(s.url);
+  const other = await open(s.url);
+  await page.route("**/api/ask", async (r) => {
+    const resp = await r.fetch();
+    const { mission } = await resp.json();
+    await other.evaluate((id) => fetch("/api/mission/drop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }), mission);
+    // The drop is saved before the ask's answer is released to the window.
+    await other.waitForFunction(() => fetch("/api/state").then((x) => x.json()).then((st) => st.droppedMissions.length === 1));
+    await r.fulfill({ response: resp });
+  });
+  await ask(page, `@web show me one; ${Array.from({ length: 11 }, (_, i) => `job number ${i + 1}`).join("; ")}`);
+  await page.waitForFunction(() => fetch("/api/state").then((x) => x.json()).then((st) => st.droppedMissions.length === 1));
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await page.locator("#ask-out").innerText(), "", "the bar kept waiting on a dropped split");
+  assert.equal(await page.getByRole("button", { name: "Approve split" }).count(), 0);
+});
+
 // Intent: finding output-flag-disagrees-with-inbox - an output page fetched while a result needs the person is fetched again once it is decided, never served from the old state.
 test("a decided result's page is drawn again with its new state", async (t) => {
   const s = await served(t);

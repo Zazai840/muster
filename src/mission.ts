@@ -149,7 +149,7 @@ export async function askBar(d: AskDeps, text: string, picked?: string[], opts: 
   }
   // Propose jobs are tasks too: they run with the rest, bring options to Proposals, and count toward the split gate.
   const tasks: Routed[] = await Promise.all(
-    jobs.map(async (j, i) => ({ goal: j.goal, level: "default" as const, kind: j.kind as Kind, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, usage: i === 0 ? usage : undefined })),
+    jobs.map(async (j, i) => ({ goal: j.goal, level: "default" as const, kind: j.kind as Kind, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, origin: goal, usage: i === 0 ? usage : undefined })),
   );
   const id = store.addMission(goal, tasks, d.agentName);
   if (tasks.length > BIG_MISSION) return { kind: "proposed", mission: id, answers: tasks.filter((t) => t.kind === "answer").length };
@@ -170,11 +170,10 @@ export async function followUp(d: AskDeps, id: number, kind: Kind, text: string)
   const said = t.result?.trim() ?? "";
   const drawn = plainText(t.output ?? "");
   const cut = (x: string) => (x.length > FOLLOW_CAP ? `${x.slice(0, FOLLOW_CAP)}\n[Cut here: the full result is on the output page.]` : x);
-  const carried = /^Original request: (.*)$/m.exec(t.goal)?.[1];
-  const origin = (carried ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? t.goal.split("\n")[0]).replace(/\s+/g, " ").slice(0, 2000);
-  const reference = [`Original request: ${origin}`, drawn && !said.includes(drawn) ? `What the page shows:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
+  const origin = (t.origin ?? d.store.missions().find((m) => m.run_id === t.run_id)?.goal ?? "").replace(/\s+/g, " ").slice(0, 2000);
+  const reference = [origin ? `Original request: ${origin}` : "", drawn && !said.includes(drawn) ? `What the page shows:\n${cut(drawn)}` : "", said ? `Written answer:\n${cut(said)}` : ""].filter(Boolean).join("\n\n");
   const goal = `${ask}\n\n--- Reference: the earlier result, for context only ---\n${reference}`;
-  const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" } };
+  const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" }, origin: origin || undefined };
   const mission = d.store.addMission(ask, [job], d.agentName);
   d.start(mission);
   return mission;

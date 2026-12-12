@@ -45,7 +45,7 @@ export function flagFor(t: Task, f: Facts): string | undefined {
 
 /** The text under one heading of the agent's report, or "". */
 export function section(report: string, heading: string): string {
-  const m = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?${heading}(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$([\\s\\S]*?)(?=^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:Intent|What changed|Before|Verified|Risk|Not done)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$|(?![\\s\\S]))`, "im").exec(report);
+  const m = new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?${heading}(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$([\\s\\S]*?)(?=^[ \\t]*(?:#{1,6}[ \\t]*|\\*\\*|__)?(?:Intent|What changed|Before|After|Verified|Risk|Not done)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$|(?![\\s\\S]))`, "im").exec(report);
   return m?.[1].trim() ?? "";
 }
 

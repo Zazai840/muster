@@ -26,8 +26,8 @@ export const rulesBlock = (rules?: string) => (rules ? `\n\n--- Repository rules
 export const reportFormat = (level: Level) =>
   `${level === "quick" ? "A report is welcome" : "A report is required"}. Finish your last message with this, and nothing after it:
 Title: <type>(<scope>): <summary>   (type is feat, fix, chore, test, refactor, docs or perf; scope optional)
-${REPORT_HEADINGS.map((h) => `## ${h}`).join("\n")}
-Under Verified, say what you checked and what you could not. Risk is low, medium or high with one sentence.`;
+${REPORT_HEADINGS.flatMap((h) => (h === "Verified" ? ["## Before", "## After", `## ${h}`] : [`## ${h}`])).join("\n")}
+Under Before say how it stood in a sentence, and under After how it is now, each apart from What changed. Under Verified, say what you checked and what you could not. Risk is low, medium or high with one sentence.`;
 
 const HELD_OUT_NOTE = (bar: number) =>
   `Another agent is writing tests from this same brief and you cannot see them. Muster runs them on your work and tells you what share pass; ${Math.round(bar * 100)}% must. Read the brief closely instead of guessing at them.`;

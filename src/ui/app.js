@@ -419,7 +419,18 @@ function sanitize(html) {
   }
   return t.innerHTML;
 }
-const frameDoc = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
+// Sanitizing walks the whole page, so a page already prepared is reused by its own text; a few recent pages are kept, the rest are dropped oldest first.
+const docs = new Map();
+const frameDoc = (html) => {
+  let d = docs.get(html);
+  if (d === undefined) {
+    d = frameDocOf(html);
+    docs.set(html, d);
+    if (docs.size > 24) docs.delete(docs.keys().next().value);
+  }
+  return d;
+};
+const frameDocOf = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
 const frameFor = (title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${esc(frameDoc(page))}"></iframe>`;
 
 // A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
@@ -561,12 +572,10 @@ function renderAsk() {
     // Each Answer of the mission is drawn under the bar as it lands, with a link to every output of the mission on Outputs, whatever the rest of the mission is.
     // Every Answer has its own slot, patched only when its own markup changes, so a sibling landing never reloads one being read.
     const mine = S.data.outputs.filter((x) => x.mission === a.watch.mission);
-    const known = S.data.missions.some((m) => m.id === a.watch.mission);
     const waiting = S.data.missions.find((m) => m.id === a.watch.mission && m.state === "proposed");
     const answers = mine.filter((x) => x.kind === "answer");
-    // A mission the service has shown and no longer lists, with answers still owed, was dropped (here or in another window): nothing can arrive, so the wait ends.
-    if (known) a.watch.seen = true;
-    else if (a.watch.seen && answers.length < a.watch.answers) { S.ask = { chosen: new Set() }; return renderAsk(); }
+    // A dropped mission (here or in another window, before or after this wait began) sends nothing more, so the wait ends. The service keeps that fact; the list does not.
+    if (S.data.droppedMissions.includes(a.watch.mission) && answers.length < a.watch.answers) { S.ask = { chosen: new Set() }; return renderAsk(); }
     setAskShell();
     const slots = $("#ask-frames");
     for (const el of [...slots.children]) if (!answers.some((x) => String(x.id) === el.dataset.askJob)) { askJobs.delete(el.dataset.askJob); el.remove(); }

@@ -4,7 +4,7 @@ The person reads a visual page of your work before any words. Put one block in y
 <muster-output>
 one self-contained HTML fragment
 </muster-output>
-Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. For a change, draw its Before and its After as the first two figures (how it looked or worked, then how it does now), and give the check results apart from them. Colours: page #1C1C1E, panels #2C2C2E, text #FFFFFF, muted text #AEAEB2, good #30D158, caution #FFD60A, bad #FF6961. Never mention merge conflicts.`;
+Figures first: inline SVG diagrams, flows, tables or stat rows. At most one short sentence beside each figure. No scripts, no external files, no links, no network. For a change, draw its Before and its After as the first two figures (how it looked or worked, then how it does now), and give the check results apart from them. Say each figure's relationships in words in its aria-label (for example "Ask leads to Plan, Plan leads to Work"). Colours: page #1C1C1E, panels #2C2C2E, text #FFFFFF, muted text #AEAEB2, good #30D158, caution #FFD60A, bad #FF6961. Never mention merge conflicts.`;
 
 const BLOCK = /<muster-output>([\s\S]*?)<\/muster-output>/i;
 /** A page past this size is not drawn; its words are kept instead. */
@@ -19,6 +19,8 @@ const GONE = "script|style|template|iframe|frame|frameset|object|embed|noscript|
 const UNDRAWN = "title|desc";
 /** Shapes in these are definitions, not drawings. */
 const DEFS = "defs|symbol|clippath|mask|pattern|marker|lineargradient|radialgradient|filter";
+/** Input past this is not read when judging or extracting a page. */
+const WALK_CAP = 500_000;
 const ATTR = /\b(?:aria-label|alt|title)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
 function decode(text: string): string {
@@ -44,40 +46,69 @@ function sized(tag: string, attrs: string): boolean {
   return true;
 }
 
+/** Selectors a page's own stylesheet hides outright (display none, visibility hidden, opacity 0): simple class, id and tag selectors only. */
+function hiddenBySheet(html: string): { classes: Set<string>; ids: Set<string>; tags: Set<string> } {
+  const hid = { classes: new Set<string>(), ids: new Set<string>(), tags: new Set<string>() };
+  for (const sheet of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi))
+    for (const rule of sheet[1].matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      if (!HIDDEN.test(rule[2])) continue;
+      for (const sel of rule[1].split(",").map((x) => x.trim())) {
+        const m = /^(\.|#)?([\w-]+)$/.exec(sel);
+        if (m) (m[1] === "." ? hid.classes : m[1] === "#" ? hid.ids : hid.tags).add(m[2].toLowerCase());
+      }
+    }
+  return hid;
+}
+
 /**
- * One pass over a fragment, skipping what the window removes and what is hidden. With `labels`, figure titles, descriptions and labels
- * (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader. Without, only what is drawn is counted.
+ * One pass over a fragment, skipping what the window removes and what is hidden (by attribute, inline style or the page's own simple selectors).
+ * With `labels`, figure titles, descriptions and labels (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader.
+ * Without, only what is drawn is counted. Work is linear: ancestor facts are counters, and input past `WALK_CAP` is not read.
  */
 function walk(html: string, labels: boolean): { text: string; shapes: number } {
+  html = html.slice(0, WALK_CAP);
   const out = { text: "", shapes: 0 };
-  const stack: { tag: string; off: boolean; defs: boolean }[] = [];
-  const off = () => stack.some((e) => e.off);
+  const stack: { tag: string; off: boolean; defs: boolean; svg: boolean }[] = [];
+  let offN = 0, defsN = 0, svgN = 0;
+  const sheet = /<style\b/i.test(html) ? hiddenBySheet(html) : null;
   const gone = new RegExp(`^(?:${GONE}|canvas${labels ? "" : `|${UNDRAWN}`})$`);
+  const isDefs = new RegExp(`^(?:${DEFS})$`);
+  const open = new Map<string, number>();
+  const pop = () => { const e = stack.pop()!; open.set(e.tag, open.get(e.tag)! - 1); offN -= +e.off; defsN -= +e.defs; svgN -= +e.svg; };
   let at = 0;
   for (const m of html.matchAll(/<!--[\s\S]*?-->|<(\/?)([a-z][\w:-]*)([^>]*)>/gi)) {
-    if (!off()) out.text += html.slice(at, m.index);
+    if (!offN) out.text += html.slice(at, m.index);
     at = m.index + m[0].length;
     if (m[0].startsWith("<!--")) continue;
     const tag = m[2].toLowerCase().replace(/^svg:/, "");
     const attrs = m[3];
     if (m[1]) {
-      const i = stack.findLastIndex((e) => e.tag === tag);
-      if (i >= 0) stack.length = i;
-      if (labels && !off() && (BLOCK_END.has(tag) || tag === "title" || tag === "desc")) out.text += "\n\n";
+      const i = open.get(tag) ? stack.findLastIndex((e) => e.tag === tag) : -1;
+      if (i >= 0) while (stack.length > i) pop();
+      if (labels && !offN && (BLOCK_END.has(tag) || tag === "title" || tag === "desc")) out.text += "\n\n";
       continue;
     }
-    const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0));
-    if (!off() && !hidden) {
+    const cls = /\bclass\s*=\s*["']([^"']*)/i.exec(attrs)?.[1].toLowerCase().split(/\s+/) ?? [];
+    const id = /\bid\s*=\s*["']([^"']*)/i.exec(attrs)?.[1].toLowerCase();
+    const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0)) || !!(sheet && (sheet.tags.has(tag) || cls.some((c) => sheet.classes.has(c)) || (id && sheet.ids.has(id))));
+    if (!offN && !hidden) {
       if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => x[1] ?? x[2]).join(" ")} `;
-      const inDefs = stack.some((e) => e.defs) || new RegExp(`^(?:${DEFS})$`).test(tag);
-      const inSvg = stack.some((e) => e.tag === "svg") || tag === "svg";
-      if (!inDefs && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
-      if (!inDefs && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;
+      const drawable = !defsN && !isDefs.test(tag);
+      const inSvg = svgN > 0 || tag === "svg";
+      if (drawable && inSvg && /^(?:rect|circle|ellipse|line|path|polygon|polyline)$/.test(tag) && sized(tag, attrs)) out.shapes++;
+      // A local reference (`<use href="#shape">`) draws what it points at, which the window allows.
+      if (drawable && inSvg && tag === "use" && /\b(?:xlink:)?href\s*=\s*["']#[\w-]/i.test(attrs)) out.shapes++;
+      if (drawable && /^(?:img|image)$/.test(tag) && /\b(?:src|href)\s*=\s*["']\s*data:image\//i.test(attrs)) out.shapes++;
       if (labels && tag === "br") out.text += "\n\n";
     }
-    if (!VOID.has(tag) && !/\/\s*$/.test(attrs)) stack.push({ tag, off: hidden, defs: new RegExp(`^(?:${DEFS})$`).test(tag) });
+    if (!VOID.has(tag) && !/\/\s*$/.test(attrs)) {
+      const e = { tag, off: hidden, defs: isDefs.test(tag), svg: tag === "svg" };
+      stack.push(e);
+      open.set(tag, (open.get(tag) ?? 0) + 1);
+      offN += +e.off; defsN += +e.defs; svgN += +e.svg;
+    }
   }
-  if (!off()) out.text += html.slice(at);
+  if (!offN) out.text += html.slice(at);
   return out;
 }
 

@@ -158,6 +158,8 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     inbox: box,
     team,
     missions,
+    // Dropped missions are not listed above; a window that started waiting on one learns it is gone from here, whenever it began to wait.
+    droppedMissions: store.missions().filter((m) => m.state === "dropped").map((m) => m.id),
     proposals: store.proposals(),
     outputs,
     spendToday,

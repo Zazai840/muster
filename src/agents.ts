@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
@@ -134,25 +134,36 @@ type ClaudeQuery = (a: { prompt: string; options: Record<string, unknown> }) => 
  */
 const ANSWER_ONLY = { tools: ["Read", "Grep", "Glob"], allowedTools: ["Read", "Grep", "Glob"], disallowedTools: ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"], permissionMode: "dontAsk", settingSources: [], settings: { disableAllHooks: true }, mcpServers: {}, strictMcpConfig: true, plugins: [] };
 
-/** Where an administrator's managed Claude policy lives; it loads whatever the options say, and may bring hooks or servers of its own. */
-const MANAGED_POLICY = ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json", "C:\\Program Files\\ClaudeCode\\managed-settings.json"];
+/** Where an administrator's managed policy lives. Claude loads it whatever the options say, and Codex reads its system files whatever its home is. */
+const MANAGED_CLAUDE = [
+  "/Library/Application Support/ClaudeCode/managed-settings.json",
+  "/Library/Application Support/ClaudeCode/managed-settings.d",
+  "/Library/Managed Preferences/com.anthropic.claudecode.plist",
+  "/etc/claude-code/managed-settings.json",
+  "/etc/claude-code/managed-settings.d",
+  "C:\\Program Files\\ClaudeCode\\managed-settings.json",
+  "C:\\Program Files\\ClaudeCode\\managed-settings.d",
+];
+const SYSTEM_CODEX = ["/etc/codex/config.toml", "/etc/codex/managed_config.toml", "/etc/codex/requirements.toml", "/Library/Managed Preferences/com.openai.codex.plist"];
+
+/** A managed file, or a fragment folder with anything in it. Anything unreadable counts as present. */
+const present = (f: string): boolean => {
+  try {
+    return statSync(f).isDirectory() ? readdirSync(f).length > 0 : true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+};
 
 /**
- * Why an agent cannot run an Answer job here, or null. Claude cannot be told to ignore a managed policy, so a policy that adds hooks or servers refuses the run
- * (an unreadable one too); Gemini has no read-only mode. Codex is held by its sandbox and a scratch home with no configured servers.
+ * Why an agent cannot run an Answer job here, or null. Neither Claude nor Codex can be told to ignore an administrator's policy, and that policy may add hooks,
+ * servers or sandbox changes, so any managed file refuses the run rather than being read for what it holds. Gemini has no read-only mode.
+ * A policy a service delivers over the network leaves no file to find; Muster cannot see it, and the README says so.
  */
-export function answerRefusal(agent: string, policyFiles: readonly string[] = MANAGED_POLICY): string | null {
+export function answerRefusal(agent: string, claude: readonly string[] = MANAGED_CLAUDE, codex: readonly string[] = SYSTEM_CODEX): string | null {
   if (!READ_ONLY_AGENTS.includes(agent)) return `${agent} cannot be kept read-only yet, so it does not run Answer jobs. Use Claude or Codex for this team.`;
-  if (agent !== "claude") return null;
-  for (const f of policyFiles) {
-    if (!existsSync(f)) continue;
-    try {
-      const j = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
-      if (["hooks", "mcpServers", "enabledMcpjsonServers", "enabledPlugins", "apiKeyHelper"].some((k) => k in j)) return "A managed Claude policy on this computer adds hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
-    } catch {
-      return "A managed Claude policy on this computer could not be read, so Claude does not run Answer jobs here.";
-    }
-  }
+  if (agent === "claude" && claude.some(present)) return "A managed Claude policy on this computer can add hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
+  if (agent === "codex" && codex.some(present)) return "A system Codex configuration on this computer can change the sandbox or add servers that Muster cannot switch off, so Codex does not run Answer jobs here.";
   return null;
 }
 
@@ -284,13 +295,16 @@ const codexRun = (ctx: AgentCtx, env?: NodeJS.ProcessEnv) =>
   }, env);
 
 
-/** An Answer runs with a scratch Codex home holding only the sign-in, so no configured server, profile or hook is there to reach outside the read-only sandbox. */
+/**
+ * An Answer runs with a scratch Codex home holding only a link to the sign-in, so no configured server, profile or hook is there to reach outside the read-only sandbox.
+ * The link, not a copy: no password-equivalent file outlives a crash here, and a token Codex refreshes is written to the real file.
+ */
 export const codexAgent: Agent = async (ctx) => {
   if (ctx.role !== "answer") return codexRun(ctx);
   const scratch = mkdtempSync(join(tmpdir(), "muster-codex-"));
   try {
     const auth = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
-    if (existsSync(auth)) copyFileSync(auth, join(scratch, "auth.json"));
+    if (existsSync(auth)) symlinkSync(auth, join(scratch, "auth.json"));
     return await codexRun(ctx, { CODEX_HOME: scratch });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
