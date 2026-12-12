@@ -629,6 +629,16 @@ test("an Answer is refused where its read-only boundary cannot be established", 
     assert.match((await answerRefusal(a, none, none, { ...keyed, enforced: (x) => x !== a }))!, /has not verified/, "verified for the other agent only");
   }
   assert.equal(await answerRefusal("fake", none, none, { env: {} }), null, "the test agent is not an adapter");
+  // Intent: finding answer-refusal-probes-disabled-adapter - a setup nothing can admit is refused at once and honestly: its policy is never read, and nobody is told to set a key or to use an adapter that cannot run Answers either.
+  for (const a of ["claude", "codex"]) {
+    let read = 0;
+    const counting = async () => { read++; return clean(); };
+    const why = (await answerRefusal(a, [write("m.json", "{}")], [write("c.toml", "")], { env: {}, platform: "win32", resolve: counting as any }))!;
+    assert.match(why, /has not verified/, `${a}: the one real reason`);
+    assert.doesNotMatch(why, /API key|CODEX_API_KEY|ANTHROPIC_API_KEY|Windows|managed|system Codex/, `${a}: no advice that cannot help`);
+    assert.equal(read, 0, `${a}: no policy was read`);
+  }
+  assert.doesNotMatch((await answerRefusal("gemini", none, none, keyed))!, /Use Claude or Codex/, "no pointer to adapters that are refused too");
   assert.match((await answerRefusal("claude", [write("ok.json", '{"model":"x"}')], none, keyed))!, /managed Claude policy/);
   const frag = join(dir, "managed-settings.d");
   mkdirSync(frag);
