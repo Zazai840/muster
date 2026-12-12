@@ -1,32 +1,47 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const launcher = join(import.meta.dirname, "..", "electron", "smoke.mjs");
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const folders = () => new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("muster-smoke-")));
-
-// A service stand-in that records its pid and takes two seconds to leave after SIGTERM, so the launcher's cleanup is still running when a second interrupt arrives.
-function standIn(dir: string) {
-  const file = join(dir, "service.mjs");
-  writeFileSync(file, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(dir, "pid"))}, String(process.pid));
-process.on("SIGTERM", () => setTimeout(() => process.exit(0), 2000)); setInterval(() => {}, 1000);`);
-  return file;
-}
 const finished = (p: ReturnType<typeof spawn>) => new Promise<{ code: number | null; err: string }>((ok) => { let err = ""; p.stderr!.on("data", (d) => (err += d)); p.on("exit", (code) => ok({ code, err })); });
 
-// Intent: finding output-smoke-cleanup - one shared cleanup for every way out: an interrupt during startup, repeated while the service is slow to leave, ends with no service and no folder; a failed spawn does too.
-test("the launch check leaves no service or folder after repeated interrupts or a failed spawn", async () => {
-  const scratch = mkdtempSync(join(tmpdir(), "muster-smoke-test-"));
-  const before = folders();
+// The launcher makes its disposable folder under the temp directory, so each test gives it a private one and counts only what that folder holds.
+function scratch() {
+  const root = mkdtempSync(join(tmpdir(), "muster-smoke-test-"));
+  const temp = join(root, "tmp");
+  mkdirSync(temp);
+  const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp };
+  const left = () => readdirSync(temp).filter((n) => n.startsWith("muster-smoke-"));
+  return { root, env, left, done: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) };
+}
+
+// Intent: finding output-smoke-cleanup - a launch check whose service cannot be started ends with a clear failure and leaves no folder. It starts no window, so it covers only the service's own startup.
+test("the launch check fails cleanly and leaves no folder when its service cannot start", async () => {
+  const s = scratch();
   try {
-    const p = spawn(process.execPath, [launcher], { env: { ...process.env, MUSTER_SMOKE_SERVICE: standIn(scratch), MUSTER_SMOKE_READY_MS: "30000" }, stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn(process.execPath, [launcher], { env: { ...s.env, MUSTER_SMOKE_NODE: join(s.root, "missing-node") }, stdio: ["ignore", "ignore", "pipe"] });
+    const r = await finished(p);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /could not start \(ENOENT\)/);
+    assert.deepEqual(s.left(), []);
+  } finally { s.done(); }
+});
+
+// Intent: finding output-smoke-cleanup - interrupting the check before its service is ready, twice, while the service is slow to leave, ends with no service and no folder. A signal reaches a Node handler only on POSIX systems.
+test("the launch check stops a slow-to-leave service and removes its folder when interrupted before ready", { skip: process.platform === "win32" }, async () => {
+  const s = scratch();
+  try {
+    const service = join(s.root, "service.mjs");
+    writeFileSync(service, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(s.root, "pid"))}, String(process.pid));
+process.on("SIGTERM", () => setTimeout(() => process.exit(0), 2000)); setInterval(() => {}, 1000);`);
+    const p = spawn(process.execPath, [launcher], { env: { ...s.env, MUSTER_SMOKE_SERVICE: service, MUSTER_SMOKE_READY_MS: "30000" }, stdio: ["ignore", "ignore", "pipe"] });
     const out = finished(p);
-    for (let i = 0; i < 300 && !existsSync(join(scratch, "pid")); i++) await new Promise((ok) => setTimeout(ok, 100));
-    const pid = Number(readFileSync(join(scratch, "pid"), "utf8"));
+    for (let i = 0; i < 300 && !existsSync(join(s.root, "pid")); i++) await new Promise((ok) => setTimeout(ok, 100));
+    const pid = Number(readFileSync(join(s.root, "pid"), "utf8"));
     p.kill("SIGINT");
     await new Promise((ok) => setTimeout(ok, 300));
     p.kill("SIGTERM");
@@ -34,12 +49,6 @@ test("the launch check leaves no service or folder after repeated interrupts or 
     assert.equal(r.code, 1);
     assert.match(r.err, /launch check was stopped/);
     assert.equal(alive(pid), false, "the service is gone when the launcher exits");
-    assert.deepEqual([...folders()].filter((n) => !before.has(n)), [], "the disposable folder is gone");
-
-    const bad = spawn(process.execPath, [launcher], { env: { ...process.env, MUSTER_SMOKE_NODE: join(scratch, "missing-node") }, stdio: ["ignore", "ignore", "pipe"] });
-    const b = await finished(bad);
-    assert.equal(b.code, 1);
-    assert.match(b.err, /could not start \(ENOENT\)/);
-    assert.deepEqual([...folders()].filter((n) => !before.has(n)), []);
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+    assert.deepEqual(s.left(), [], "the disposable folder is gone");
+  } finally { s.done(); }
 });

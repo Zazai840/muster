@@ -47,6 +47,19 @@ const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\
 const GEOMETRY = /(?:^|[;\s])(?:width|height|r|rx|ry|d|points|x1|x2|y1|y2)\s*:/i;
 type Rules = { any: boolean; names: Set<string> };
 
+/** Whether a nested selector can match the enclosing element itself: in some comma-separated part (read outside any parentheses, so `&:not(.a .b)` is one compound) the last compound is `&`-based. */
+function matchesSelf(sel: string): boolean {
+  let depth = 0, top = "";
+  const parts: string[] = [];
+  for (const ch of sel) {
+    if (ch === "(") depth++;
+    else if (ch === ")") { if (depth) depth--; }
+    else if (!depth) { if (ch === ",") { parts.push(top); top = ""; } else top += ch; }
+  }
+  parts.push(top);
+  return parts.some((p) => /&[^\s>+~]*$/.test(p.trim()));
+}
+
 /**
  * What the page's stylesheets can size, read once in a single pass: the names (tags, `.class`, `#id`) in the selectors of rules that set a geometry property.
  * `any` is set by a universal or attribute selector of such a rule. null when the page has no stylesheet. A rule that only sets colour sizes nothing.
@@ -73,7 +86,7 @@ function rulesOf(html: string): Rules | null {
         if (o && (o.geo || GEOMETRY.test(css.slice(chunk, i)))) {
           name(o.sel);
           // A nested selector whose last compound is `&` (`&`, `&:hover`, `.q &`) can match the enclosing shape itself, so its geometry may size that shape; `& .q` and `& > .q` only match descendants.
-          if (open.length && o.sel.split(",").some((part) => /&[^\s>+~]*$/.test(part.trim()))) open[open.length - 1].geo = true;
+          if (open.length && matchesSelf(o.sel)) open[open.length - 1].geo = true;
         }
         chunk = i + 1;
       }
@@ -191,7 +204,7 @@ export function drawsSomething(html: string): boolean {
 
 /** Both drawing verdicts from one pass over the page: `some` is drawsSomething, `surely` is drawsSurely. */
 export function drawing(html: string): { some: boolean; surely: boolean } {
-  // Never the page's own stylesheet: whether a rule wins the cascade is the browser's to say, so a page is never dropped on that guess.
+  // The stylesheet is used only to see whether a rule could give a shape geometry; whether it wins the cascade or hides anything is the browser's to say, so a page is never dropped on that guess.
   const r = walk(html, false);
   const words = decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
   return { some: r.shapes > 0 || r.maybe > 0 || words, surely: r.shapes > 0 || words };

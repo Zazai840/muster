@@ -419,6 +419,9 @@ test("reading a deeply nested or huge page stays fast", () => {
     ["<style>.p{& .q{width:9px;height:9px}}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>.p{& > .q{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>.p{.r &{width:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.p{&:not(.legend .swatch){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.p{&:is(.a, .b){width:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.p{.legend:not(.a .b) .swatch{width:9px}}</style><svg><rect class='p'/></svg>", false, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
   assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");

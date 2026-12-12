@@ -594,3 +594,42 @@ test("a decided result's page is drawn again with its new state", async (t) => {
   assert.deepEqual(await page.evaluate((i) => [Object.keys(S.out.pages), Object.keys(S.out.words)].map((k) => k.filter((x) => x.startsWith(`${i}|`)).length), id), [1, 1]);
   store.close();
 });
+
+// Intent: finding validation-follow-up-visible-content - both actions carry what the window displays for an output: the words under an agent's page (a label repeated only past the written answer's cutoff, and an answer that already says the page's words) and Muster's own fallback page for a drawing that draws nothing. The displayed text is read from the rendered window, not from the route's data.
+test("Ask a follow-up and Save as a doc carry the text the window displays", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const label = "Ask leads to Plan";
+  const fig = `<style>rect{fill:red}</style><svg role='img' aria-label='${label}'><rect width='9' height='9'/></svg>`;
+  const run = store.createRoutedRun("fake", 1, "", ["past", "said", "blank"].map((goal) => ({ goal: `show ${goal}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [past, said, blank] = store.tasks(run);
+  store.update(past.id, { status: "done", finished_at: 30, result: `${"Long answer. ".repeat(20_000)}${label}`, output: fig });
+  store.update(said.id, { status: "done", finished_at: 20, result: `${label}. ${"Long answer. ".repeat(20_000)}`, output: fig });
+  store.update(blank.id, { status: "done", finished_at: 10, result: "The written answer, on Muster's own page.", output: "<svg><rect class='x'/></svg>" });
+  const page = await open(s.url, { hash: "#outputs" });
+  const flat = (x: string) => x.replace(/\s+/g, " ").trim();
+  let runs = store.runIds().length;
+  for (const [name, isBlank] of [["show past", false], ["show said", false], ["show blank", true]] as const) {
+    await page.getByRole("option", { name: new RegExp(name) }).click();
+    await page.locator("#o-frame iframe").waitFor();
+    const shown = flat(isBlank ? await page.frameLocator("#o-frame iframe").locator("body").innerText() : await page.locator("#o-frame .textalt").innerText());
+    assert.ok(shown.length > 0, `${name}: something is displayed`);
+    // Muster's own page draws a figure with an accessible description that is carried as the figure's meaning but not painted as text.
+    const described = isBlank ? await page.frameLocator("#o-frame iframe").locator("[aria-label]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? "")) : [];
+    assert.equal(described.length > 0, isBlank, `${name}: the fallback's figure is described, an agent page's words are not`);
+    for (const action of ["follow", "doc"] as const) {
+      await page.getByRole("button", { name: "Ask a follow-up" }).click();
+      await page.locator("#ofollow").fill("more");
+      if (action === "follow") await page.locator('[data-oact="follow-yes"]').click();
+      else await page.getByRole("button", { name: "Save as a doc" }).click();
+      for (let i = 0; i < 100 && store.runIds().length <= runs; i++) await new Promise((ok) => setTimeout(ok, 100));
+      runs = store.runIds().length;
+      const goal = store.tasks(store.runIds().at(-1)!)[0].goal;
+      const body = /^Original request: [^\n]*\n\nThe result[^\n]*:\n([\s\S]*)$/.exec(goal.split("--- Reference: the earlier result, for context only ---\n")[1] ?? "");
+      assert.ok(body, `${name}, ${action}: the reference is present`);
+      assert.equal(flat(described.reduce((text, d) => text.replace(d, " "), body![1])), shown, `${name}, ${action}: carries the text the window shows, plus the figure's description`);
+      assert.ok(described.every((d) => body![1].includes(d)), `${name}, ${action}: and carries the figure's description`);
+    }
+  }
+  store.close();
+});
