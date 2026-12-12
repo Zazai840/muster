@@ -1116,3 +1116,35 @@ where: card muster-code-layout
 asked: Code, states the design left open (no results, first use, partial, done)
 picked: Builder's reading, not asked: with no result open, Code says "Open a result in Code from the Inbox."; a result already decided says "That result isn't in the Inbox any more." with a link back; no first use, partial or done screen of its own. Notes written on a result stay in the window until sent. A note travels to the agent as "path, line n (the line): note"
 where: builder's reading of A131, A138
+
+## A185 · outputs build · 2026-12-12
+asked: How is a job's output drawn?
+shown: A · Lavish-style page inside Muster in a sealed frame; B · open each output in Lavish Editor; C · Muster's own figure blocks, as Proposals
+picked: A · Lavish-style page inside Muster: any figure, a look that varies
+where: card MUST-37 plan (question 1)
+note: this changes A181's rule that nothing an agent writes runs in the window, for outputs only. The frame has no scripts, no network and no reach into Muster; Proposals still draw in Muster's own look.
+
+## A186 · outputs build · 2026-12-12
+asked: Where do job outputs appear?
+shown: own Outputs screen in the sidebar; a group at the top of the Inbox (none recommended)
+picked: Own Outputs screen in the sidebar: a calm Inbox, one more place to check
+where: card MUST-37 plan (question 2)
+
+## A187 · outputs build · 2026-12-12
+asked: Which further ideas go in, each as its own later change?
+picked: Show "Answer", "Change" or "Propose" in the bar before it starts, switchable with one key
+where: card MUST-37 plan (question 3); not built in part 1, which starts after it merges
+note: open team rows to their output, a recap output, and export to Lavish were not picked.
+
+## A188 · outputs build · 2026-12-12
+builder's calls, not asked, each open in design/screens/outputs.md:
+- Sidebar: Outputs sits after Proposals (the order the plan card's mock-up showed), with a chart icon and a badge counting outputs not yet marked Got it.
+- Page palette: a page is always drawn on the dark palette ({colors.neutral} page, {colors.surface} panels), whatever the window's theme, because agents are told those colours. The frame around it follows the theme.
+- Buttons: Got it is the one main button; Ask a follow-up (an Answer job in the same project, words typed first, as Send back asks for a note) and Save as a doc (a Change job; Answer outputs that finished only) are glass.
+- Notes on a page's elements and Send notes, drawn on the plan card's mock-up, are not built: the sealed frame gives Muster no reach into the page. Ask a follow-up carries the person's words back instead.
+- States: empty "No outputs yet. Ask the bar something."; loading, error and offline use the Inbox's handling [A138]; a job that failed, was stopped or needs you has a page Muster writes (a three-step track ending in the state, with cost and time).
+- Ask bar: an Answer mission shows a loading line under the bar, then "<title> is ready on Outputs." with a link; the person stays on their screen. A mission with any Change job still opens the Planner.
+- Team's idle view says how many outputs are new instead of hiding them.
+- A Propose job in a plan makes a proposal on Proposals, and no task; its output is that proposal.
+where: outputs build
+

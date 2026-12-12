@@ -1,33 +1,34 @@
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { Agent, AgentResult } from "./agents.ts";
-import type { Routed, Store } from "./db.ts";
+import type { Kind, Routed, Store } from "./db.ts";
 import { routeLines, type Route } from "./route.ts";
+import { outputFor } from "./output.ts";
 import { currentCommit } from "./space.ts";
 
 /** A mission of more than this many jobs shows its split for approval first [A132, A156]. */
 export const BIG_MISSION = 10;
 
-const QUESTION_WORD = /^(what|why|how|who|whom|whose|where|when|which)\b/i;
-
-/** A line ending in a question mark, or opening with a question word, is a question; everything else is a request. */
-export const isQuestion = (text: string) => /\?\s*$/.test(text) || QUESTION_WORD.test(text.trim());
-
-export const askPrompt = (question: string, projects: string[]) =>
-  `Answer this question briefly, in plain words, from what you know. You cannot read the person's code.${projects.length ? ` The person works on: ${projects.join(", ")}.` : ""}\n\nQuestion: ${question}`;
-
 export const planPrompt = (goal: string, projects: string[]) =>
-  `Split this goal into jobs. Each job is one piece of work for one coding agent in one project, and the jobs do not wait on each other. Answer with one JSON object and nothing else:
-{"jobs": [{"goal": "<what the agent does, as a brief>", "project": "<project name>"}]}
+  `Split this goal into jobs. Each job is one piece of work for one agent in one project, and the jobs do not wait on each other. Label each job with its kind:
+- "answer": the agent reads the project and explains, shows or finds something; it changes no files. Use it for questions and for "show me", "explain" or "how does" asks.
+- "change": the agent changes the project's files; the person reviews and merges the result.
+- "propose": the agent brings two to four options to compare before anything is built.
+Answer with one JSON object and nothing else:
+{"jobs": [{"goal": "<what the agent does, as a brief>", "project": "<project name>", "kind": "answer" | "change" | "propose"}]}
 Use one job when the goal is already small.
 
 Goal: ${goal}
 
 Projects: ${projects.join(", ")}`;
 
+export type JobKind = "answer" | "change" | "propose";
+const KINDS: readonly string[] = ["answer", "change", "propose"];
+
 export interface Job {
   goal: string;
   project: string;
+  kind: JobKind;
 }
 
 /** Reads the planner's answer; null when it is not usable, so the caller falls back to one job per project. */
@@ -42,11 +43,13 @@ export function readPlan(text: string, projects: string[]): Job[] | null {
   }
   if (!Array.isArray(a.jobs) || !a.jobs.length) return null;
   const jobs: Job[] = [];
-  for (const j of a.jobs as { goal?: unknown; project?: unknown }[]) {
+  for (const j of a.jobs as { goal?: unknown; project?: unknown; kind?: unknown }[]) {
     if (typeof j?.goal !== "string" || !j.goal.trim()) return null;
+    // A plan with no label reads as a change, as every job did before kinds; an unknown label is refused, not guessed at.
+    if (j.kind !== undefined && (typeof j.kind !== "string" || !KINDS.includes(j.kind))) return null;
     const project = projects.length === 1 ? projects[0] : projects.find((p) => p === j.project);
     if (!project) return null;
-    jobs.push({ goal: j.goal.trim(), project });
+    jobs.push({ goal: j.goal.trim(), project, kind: (j.kind as JobKind | undefined) ?? "change" });
   }
   return jobs;
 }
@@ -77,9 +80,12 @@ export function progress(states: string[]): Counts {
 }
 
 export type Reply =
-  | { kind: "answer"; text: string }
   | { kind: "pick"; why: string; projects: string[] }
-  | { kind: "started" | "proposed"; mission: number };
+  /** `answers` counts the mission's Answer jobs: their pages appear on Outputs, and the bar says so. */
+  | { kind: "started"; mission: number; answers: number; jobs: number }
+  | { kind: "proposed"; mission: number }
+  /** The plan held only Propose jobs: their options are on Proposals. */
+  | { kind: "proposal"; proposal: number };
 
 export interface AskDeps {
   store: Store;
@@ -87,6 +93,8 @@ export interface AskDeps {
   agentName: string;
   /** Turns a mission into a run and drives it. */
   start(missionId: number): void;
+  /** Asks an agent for options to compare; returns the proposal's id. */
+  propose(goal: string): Promise<number>;
 }
 
 const sum = (a: number | null | undefined, b: number | null | undefined) => (a == null && b == null ? null : (a ?? 0) + (b ?? 0));
@@ -97,9 +105,9 @@ const addUsage = (u: Routed["usage"], r: AgentResult): NonNullable<Routed["usage
 });
 
 /**
- * What the ask bar does with a line. A question is answered by an agent. A request is routed to a project
- * (or the person's pick), split into jobs, and either started at once or, past BIG_MISSION jobs, proposed.
- * Nothing starts while the project is unsure [A135].
+ * What the ask bar does with a line: it is routed to a project (or the person's pick), split into jobs the
+ * Planner labels Answer, Change or Propose, and either started at once or, past BIG_MISSION jobs, proposed.
+ * Every job's result reaches the person as an output. Nothing starts while the project is unsure [A135].
  */
 export async function askBar(d: AskDeps, text: string, picked?: string[]): Promise<Reply> {
   text = text.trim();
@@ -107,11 +115,6 @@ export async function askBar(d: AskDeps, text: string, picked?: string[]): Promi
   const { store, agent } = d;
   const projects = store.projects();
   const quiet = { cwd: realpathSync(tmpdir()), signal: new AbortController().signal, isolated: false, onPid: () => {} };
-
-  if (!picked?.length && isQuestion(text)) {
-    const r = await agent({ goal: askPrompt(text, projects.map((p) => p.name)), brief: text, role: "ask", ...quiet });
-    return { kind: "answer", text: r.summary.trim() };
-  }
 
   let goal = text;
   let chosen: string[];
@@ -133,14 +136,34 @@ export async function askBar(d: AskDeps, text: string, picked?: string[]): Promi
 
   const plan = await agent({ goal: planPrompt(goal, chosen), brief: goal, role: "plan", ...quiet });
   usage = addUsage(usage, plan);
-  const jobs =
+  const jobs: Job[] =
     readPlan(plan.summary, chosen) ??
-    chosen.map((project) => ({ goal: chosen.length > 1 ? `${goal}\n\n(This request needs ${chosen.join(" and ")}. Do only the part that belongs in ${project}.)` : goal, project }));
+    chosen.map((project) => ({ goal: chosen.length > 1 ? `${goal}\n\n(This request needs ${chosen.join(" and ")}. Do only the part that belongs in ${project}.)` : goal, project, kind: "change" as const }));
+  // Propose jobs bring options to Proposals at once; the rest become the mission's tasks.
+  let proposal: number | undefined;
+  for (const j of jobs.filter((j) => j.kind === "propose")) proposal ??= await d.propose(j.goal);
+  const work = jobs.filter((j) => j.kind !== "propose");
+  if (!work.length) return { kind: "proposal", proposal: proposal! };
   const tasks: Routed[] = await Promise.all(
-    jobs.map(async (j, i) => ({ goal: j.goal, level: "default" as const, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, usage: i === 0 ? usage : undefined })),
+    work.map(async (j, i) => ({ goal: j.goal, level: "default" as const, kind: j.kind as Kind, project: j.project, base: await currentCommit(store.project(j.project)!.repo), route, usage: i === 0 ? usage : undefined })),
   );
   const id = store.addMission(goal, tasks, d.agentName);
   if (tasks.length > BIG_MISSION) return { kind: "proposed", mission: id };
   d.start(id);
-  return { kind: "started", mission: id };
+  return { kind: "started", mission: id, answers: tasks.filter((t) => t.kind === "answer").length, jobs: tasks.length };
+}
+
+/** A follow-up on a finished job's output starts a new job in the same project: an Answer job asks more, a Change job turns the output into files. */
+export async function followUp(d: AskDeps, id: number, kind: Kind, text: string): Promise<number> {
+  const t = d.store.task(id);
+  if (!t || !outputFor(t)) throw new Error("There is no output to follow up.");
+  const project = t.project && d.store.project(t.project);
+  if (!project) throw new Error("That project is no longer in Muster.");
+  const ask = text.trim() || (kind === "change" ? "Save this as a document in the project's docs folder." : "");
+  if (!ask) throw new Error("Say what to ask next.");
+  const goal = `${ask}\n\nThis follows an earlier job: "${t.goal}". Its result was:\n${(t.result ?? "").slice(0, 4000)}`;
+  const job: Routed = { goal, level: "default", kind, project: project.name, base: await currentCommit(project.repo), route: { how: "assigned", why: "you followed up on an output" } };
+  const mission = d.store.addMission(ask, [job], d.agentName);
+  d.start(mission);
+  return mission;
 }

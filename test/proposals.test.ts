@@ -67,14 +67,14 @@ test("approving the picked option starts a mission; a held proposal can still be
   hold(store, id);
   assert.equal(store.proposal(id)!.state, "held");
   const started: number[] = [];
-  const r = await approveOption({ ...d, start: (m) => started.push(m) }, id, 1, ["web"]);
+  const r = await approveOption({ ...d, start: (m) => started.push(m), propose: async () => 0 }, id, 1, ["web"]);
   assert.equal(r.kind, "started");
   const p = store.proposal(id)!;
   assert.equal(p.state, "approved");
   assert.equal(p.picked, 1);
   assert.deepEqual(started, [p.mission_id]);
   assert.match(store.mission(p.mission_id!)!.jobs[0].goal, /Service/);
-  await assert.rejects(approveOption({ ...d, start: () => {} }, id, 0, ["web"]), /cannot be approved/);
+  await assert.rejects(approveOption({ ...d, start: () => {}, propose: async () => 0 }, id, 0, ["web"]), /cannot be approved/);
 });
 
 // Intent: A47 - a proposal that is ready, new or revised, notifies; the Settings switch turns it off.

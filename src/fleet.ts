@@ -2,9 +2,10 @@ import { Store, type Run, type Task } from "./db.ts";
 import { AGENTS, AgentError, type Agent, type AgentResult } from "./agents.ts";
 import { killGroup, procStart, sameProcess } from "./proc.ts";
 import { sharedProvider, deleteBranch, fileAtCommit, type Space, type SpaceProvider } from "./space.ts";
-import { BAR, type Role, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
+import { BAR, type Role, buildAnswerPrompt, buildPrompt, buildTesterPrompt, isTestPath, parseReport } from "./rigor.ts";
 import { carefulReview, type ReviewFact } from "./careful.ts";
 import { loadConfig, runGate, runHeldOut, type Facts, type HeldOutFact } from "./checks.ts";
+import { splitOutput } from "./page.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -126,6 +127,18 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         return a;
       };
 
+      if (t.kind === "answer") {
+        // A read-only space: the agent may look but not change. A changed space fails the job, so an Answer never leaves a branch to merge.
+        space = await provider.create(t.id, base, "", t.space ?? undefined);
+        const r = await call({ goal: buildAnswerPrompt(t.goal), brief: t.goal, role: "answer", cwd: space.path, signal: ac.signal, isolated: space.isolated, onPid });
+        ac.signal.throwIfAborted();
+        if ((await space.changes(base)).length) throw new Error("The agent changed files in a read-only space, so its answer was thrown away.");
+        const { text, page } = splitOutput(r.summary);
+        store.update(t.id, { status: "done", branch: null, result: text, output: page, cost_usd: total.costUsd, input_tokens: total.inputTokens, output_tokens: total.outputTokens, agent_pid: null, agent_started: null, finished_at: Date.now() });
+        store.event(t.id, "done-no-changes");
+        return;
+      }
+
       // Held-out tests: a tester agent writes them from the brief alone, in a space the code agent never sees.
       const heldFiles = new Map<string, Buffer>();
       let heldOut: HeldOutFact = { state: "not run", reason: "no testCommand in muster.json" };
@@ -158,6 +171,9 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         feedback = { rate: r.rate };
       }
 
+      // The page leaves the message first, so the report parses and reads as before.
+      const { text: said, page } = splitOutput(res.summary);
+      res = { ...res, summary: said };
       let tests = await testChanges(space, base);
       const report = parseReport(res.summary);
       const committed = await space.commit(branch, report.title ?? `muster: ${t.goal.slice(0, 60)}`);
@@ -196,6 +212,7 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         error: review?.state === "failed" ? `review: ${review.reason}` : null,
         branch: committed ? branch : null,
         result: res.summary,
+        output: page,
         session,
         facts: JSON.stringify(facts),
         cost_usd: total.costUsd,

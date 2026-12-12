@@ -21,7 +21,8 @@ export interface GithubView {
 }
 const NO_GITHUB: GithubView = { state: "never", user: null, signIn: null };
 import { AGENTS, type Agent } from "./agents.ts";
-import { askBar, progress, type Counts } from "./mission.ts";
+import { askBar, followUp, progress, type Counts } from "./mission.ts";
+import { outputFor, pageFor } from "./output.ts";
 import { approveOption, hold, propose, settleStale, startRevision } from "./proposals.ts";
 
 export interface Settings {
@@ -140,6 +141,9 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     finishedAt: t.finished_at,
   }));
   const row = new Map(team.map((r) => [r.id, r]));
+  const missionOfRun = new Map(store.missions().flatMap((m) => (m.run_id === null ? [] : [[m.run_id, m.id] as const])));
+  // The page itself is fetched on demand: pages can be large and this snapshot goes out on every change.
+  const outputs = tasks.flatMap((t) => outputFor(t, missionOfRun.get(t.run_id) ?? null) ?? []).sort((a, b) => b.at - a.at || b.id - a.id);
   const missions = store.missions().flatMap((m): MissionView[] => {
     if (m.state === "dropped") return [];
     if (m.state === "proposed") return [{ id: m.id, goal: m.goal, state: "proposed", jobs: m.jobs.map((j) => ({ id: null, title: j.goal, project: j.project!, state: "Proposed" })), counts: null }];
@@ -155,6 +159,7 @@ export function snapshot(store: Store, settings: Settings, github: GithubView = 
     team,
     missions,
     proposals: store.proposals(),
+    outputs,
     spendToday,
     projects: store.projects().map((p) => ({ name: p.name, spaces: p.spaces, repo: p.repo, slots: slots(store, setups, p.name, store.latestRunId()) as Slot[], setup: setups.get(p.name) as SetupView | null })),
     github,
@@ -337,6 +342,12 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         if (gh.state !== "in") return send(res, 401, { error: "Sign in to GitHub first." });
         return send(res, 200, await git.repos());
       }
+      if (req.method === "GET" && url.pathname === "/api/output") {
+        const t = o.store.task(Number(url.searchParams.get("id")));
+        const html = t && pageFor(t);
+        if (!html) return send(res, 404, { error: "That output isn't ready." });
+        return send(res, 200, { html });
+      }
       if (req.method === "GET" && url.pathname === "/api/diff") {
         const id = Number(url.searchParams.get("id"));
         const t = o.store.task(id);
@@ -431,9 +442,23 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
           refresh();
           return send(res, 200, { kind: "proposal", proposal });
         }
-        const r = await askBar({ store: o.store, agent, agentName, start }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+        const r = await askBar({ store: o.store, agent, agentName, start, propose: (g) => propose({ store: o.store, agent, agentName }, g) }, String(body.text ?? ""), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
         refresh();
         return send(res, 200, r);
+      }
+      if (url.pathname === "/api/outputs/seen") {
+        if (!o.store.task(id)) throw new Error("There is no such output.");
+        o.store.update(id, { seen: 1 });
+        refresh();
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/outputs/follow-up") {
+        const agent = (o.agents ?? AGENTS)[agentName];
+        if (!agent) throw new Error(`unknown agent: ${agentName}`);
+        if (body.kind !== "answer" && body.kind !== "change") throw new Error("A follow-up is an answer or a change.");
+        await followUp({ store: o.store, agent, agentName, start, propose: (g) => propose({ store: o.store, agent, agentName }, g) }, id, body.kind, String(body.text ?? ""));
+        refresh();
+        return send(res, 200, { ok: true });
       }
       if (url.pathname === "/api/mission/approve" || url.pathname === "/api/mission/drop") {
         if (o.store.mission(id)?.state !== "proposed") throw new Error(`mission ${id} is not waiting for approval`);
@@ -456,7 +481,7 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
           if (approving.has(id)) throw new Error("This proposal is already being approved.");
           approving.add(id);
           try {
-            const r = await approveOption({ ...deps, start }, id, Number(body.option), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
+            const r = await approveOption({ ...deps, start, propose: (g) => propose(deps, g) }, id, Number(body.option), Array.isArray(body.projects) ? body.projects.map(String) : undefined);
             refresh();
             return send(res, 200, r);
           } finally {

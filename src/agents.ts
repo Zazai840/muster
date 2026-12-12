@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { killGroup } from "./proc.ts";
 
-/** `route`, `ask` and `plan` are single model calls that read and answer; they never change files. */
-export type Role = "code" | "tests" | "review" | "route" | "merge" | "ask" | "plan" | "propose" | "revise";
-const reads = (r?: Role) => r === "review" || r === "route" || r === "ask" || r === "plan" || r === "propose" || r === "revise";
+/** `route`, `plan`, `propose` and `revise` are single model calls that read and answer; `answer` reads the project in a read-only space. None changes files. */
+export type Role = "code" | "tests" | "review" | "route" | "merge" | "answer" | "plan" | "propose" | "revise";
+const reads = (r?: Role) => r === "review" || r === "route" || r === "answer" || r === "plan" || r === "propose" || r === "revise";
 
 export interface AgentCtx {
   /** The full prompt: the brief plus Muster's process text. */
@@ -71,9 +71,18 @@ export const fakeAgent: Agent = async ({ brief, goal: prompt, cwd, signal, role 
       writeFileSync(`${cwd}/${f}`, readFileSync(`${cwd}/${f}`, "utf8").split("\n").filter((l) => !/^(<{7}|={7}|>{7})/.test(l)).join("\n"));
     return { summary: "Kept both sides.", costUsd: 0.01, inputTokens: 100, outputTokens: 20 };
   }
-  if (role === "ask") return { summary: goal.includes("NOANSWER") ? "" : `Answer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
-  // Splits the brief at semicolons, so a test names its jobs.
-  if (role === "plan") return { summary: JSON.stringify({ jobs: goal.split(";").map((g) => g.trim()).filter(Boolean).map((g) => ({ goal: g })) }), costUsd: 0.003, inputTokens: 60, outputTokens: 20 };
+  if (role === "answer") {
+    // NOANSWER sends no words and no page; CHANGES breaks the read-only rule.
+    if (goal.includes("CHANGES")) writeFileSync(`${cwd}/${file}`, goal + "\n");
+    if (goal.includes("NOANSWER")) return { summary: "", costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+    const page = `<muster-output><h1>${goal.replace(/[<&]/g, "")}</h1><svg viewBox="0 0 120 40" width="240"><rect x="4" y="8" width="40" height="24" rx="6" fill="#2C2C2E"/><path d="M48 20h24" stroke="#30D158"/><rect x="76" y="8" width="40" height="24" rx="6" fill="#30D158"/></svg><p>Answer: ${goal.replace(/[<&]/g, "")}</p></muster-output>`;
+    return { summary: `${page}\nAnswer: ${goal}`, costUsd: 0.002, inputTokens: 50, outputTokens: 10 };
+  }
+  // Splits the brief at semicolons, so a test names its jobs; a job opening "propose" or a question word is labelled as the Planner would label it.
+  if (role === "plan") {
+    const kindOf = (g: string) => (/^propose\b/i.test(g) ? "propose" : /^(show|explain|how|what|why|who|where|when|which)\b/i.test(g) ? "answer" : "change");
+    return { summary: JSON.stringify({ jobs: goal.split(";").map((g) => g.trim()).filter(Boolean).map((g) => ({ goal: g, kind: kindOf(g) })) }), costUsd: 0.003, inputTokens: 60, outputTokens: 20 };
+  }
   // Proposes two options for the goal; a revision keeps them and marks each title with the notes it took.
   if (role === "propose" || role === "revise") {
     const base = role === "revise" ? JSON.parse(brief!).options : null;
@@ -127,7 +136,7 @@ export function claudeAgent(queryFn?: ClaudeQuery): Agent {
       return child;
     };
     // A reviewer reads and reports; Muster also voids a review whose space changed.
-    const readOnly = role === "route" || role === "ask" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
+    const readOnly = role === "route" || role === "plan" || role === "propose" || role === "revise" ? { tools: [] } : role === "review" || role === "answer" ? { disallowedTools: ["Edit", "Write", "NotebookEdit", "Bash"] } : {};
     const run = async (resumeId?: string): Promise<AgentResult> => {
       const options = { ...base, ...readOnly, cwd, abortController, spawnClaudeCodeProcess, ...(resumeId && { resume: resumeId }) };
       for await (const m of query({ prompt: goal, options })) {

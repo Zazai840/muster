@@ -6,6 +6,7 @@ const main = $("#main");
 
 const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
   pp: { sel: null, pick: {}, ver: "new", mode: "notes", screen: {}, compose: null, text: "", draft: {}, ask: null, errors: {} },
+  out: { sel: null, pages: {}, asking: null, text: "", msg: null, errors: {} },
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 
@@ -175,7 +176,10 @@ function renderTeam() {
   }
   const busy = team.some((r) => ["Waits on you", "Running", "Queued", "Ready"].includes(r.state));
   if (!busy) {
-    main.innerHTML = `<div class="head"><h1>Team</h1></div>${banner()}<div class="empty"><p>Nothing needs you. Start a mission?</p></div>`;
+    const fresh = S.data.outputs.filter((o) => !o.seen).length;
+    // Unread outputs are never hidden by the idle view.
+    const more = fresh ? ` <a class="textlink" href="#outputs">${fresh} new output${fresh === 1 ? "" : "s"}</a>.` : "";
+    main.innerHTML = `<div class="head"><h1>Team</h1></div>${banner()}<div class="empty"><p>Nothing needs you.${more || " Start a mission?"}</p></div>`;
     return;
   }
   const want = FILTERS.find((f) => f[0] === S.filter)?.[2];
@@ -380,6 +384,84 @@ main.addEventListener("change", (e) => {
 });
 main.addEventListener("input", (e) => { if (e.target.id === "pnote") { S.pp.text = e.target.value; const b = $('[data-pact="add-note"]'); if (b) b.disabled = !S.pp.text.trim(); } });
 
+// ---- outputs ----
+const KIND = { answer: "Answer", change: "Change" };
+const STATE = { done: "Done", failed: "Failed", stopped: "Stopped", "needs-you": "Needs you" };
+const when = (ms) => new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+const outId = () => Number(location.hash.split("/")[1]) || null;
+
+// A page is agent-written HTML, so it is drawn in a sealed frame: no scripts, no network, no reach into Muster. It always sits on the dark palette the agent is told to use.
+const FRAME_CSS = `:root{color-scheme:dark}body{margin:0;padding:16px;background:#1C1C1E;color:#fff;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+h1{font-size:17px;font-weight:600;margin:0 0 12px}p{margin:8px 0}figure{margin:12px 0;padding:12px;background:#2C2C2E;border-radius:6px}svg{max-width:100%;height:auto}
+svg.track text{fill:#fff;font-size:13px}.node{fill:#2C2C2E;stroke:rgba(255,255,255,.14)}.node.ok{fill:rgba(48,209,88,.18);stroke:#30D158}.node.bad{fill:rgba(255,105,97,.18);stroke:#FF6961}.node.warn{fill:rgba(255,214,10,.18);stroke:#FFD60A}.edge{stroke:#AEAEB2;stroke-width:2;fill:none}
+.stats{display:flex;gap:12px;flex-wrap:wrap}.stat{padding:8px 16px;background:#2C2C2E;border-radius:6px}.stat b{display:block;font-size:17px}.stat span{color:#AEAEB2}`;
+const frameDoc = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><style>${FRAME_CSS}</style>${html}`;
+
+async function loadPage(id) {
+  if (S.out.pages[id] !== undefined) return;
+  S.out.pages[id] = null;
+  const r = await fetch(`/api/output?id=${id}`).then((x) => x.json()).catch(() => ({ error: "offline" }));
+  S.out.pages[id] = r.html ?? { error: r.error };
+  if (screen() === "outputs") render();
+}
+
+function renderOutputs() {
+  const list = S.data.outputs;
+  const o = S.out;
+  if (!list.length) {
+    main.innerHTML = `<div class="head"><h1>Outputs</h1></div>${banner()}<div class="empty"><p>No outputs yet. Ask the bar something.</p></div>`;
+    return;
+  }
+  o.sel = list.some((x) => x.id === outId()) ? outId() : list.some((x) => x.id === o.sel) ? o.sel : list[0].id;
+  const cur = list.find((x) => x.id === o.sel);
+  loadPage(cur.id);
+  const dis = S.offline ? " disabled" : "";
+  const rows = list.map((x) => `<li role="option" class="row" data-okey="${x.id}" aria-selected="${x.id === o.sel}" tabindex="${x.id === o.sel ? 0 : -1}">${x.seen ? "" : '<span class="vh">New: </span><span class="dot" aria-hidden="true"></span>'}<span class="ptitle">${esc(x.title)}</span><span class="muted">${KIND[x.kind]}</span></li>`).join("");
+  const page = o.pages[cur.id];
+  const frame = typeof page === "string"
+    ? `<iframe class="outframe" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(cur.title)}" srcdoc="${esc(frameDoc(page))}"></iframe>`
+    : page ? `<p class="err" role="alert">The page couldn't be loaded. Try again?</p>` : `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`;
+  const meta = [KIND[cur.kind], cur.project, STATE[cur.state] === "Done" ? null : STATE[cur.state], when(cur.at), cur.cost !== null ? money(cur.cost) : null].filter(Boolean).map(esc).join(" · ");
+  const asking = o.asking === cur.id;
+  const follow = asking ? `<div class="note"><label for="ofollow">What do you want to know next?</label><textarea id="ofollow" rows="3">${esc(o.text)}</textarea></div>` : "";
+  const err = o.errors[cur.id] ? `<p class="err" role="alert">${esc(o.errors[cur.id])}</p>` : "";
+  const msg = o.msg ? `<p class="muted" role="status">${esc(o.msg)}</p>` : "";
+  main.innerHTML = `<div class="head"><h1>Outputs</h1></div>${banner()}
+    <div class="split"><ul class="list panel" role="listbox" aria-label="Outputs">${rows}</ul>
+    <section class="detail outview panel" aria-label="Output"><h2 class="titles">${esc(cur.title)}</h2><p class="muted">${meta}</p>${frame}${follow}${msg}
+      <div class="actions"><button class="glass main" data-oact="seen"${dis}>Got it</button><button class="glass" data-oact="${asking ? "follow-yes" : "follow"}"${dis}>Ask a follow-up</button>${cur.kind === "answer" && cur.state === "done" ? `<button class="glass" data-oact="doc"${dis}>Save as a doc</button>` : ""}</div>${err}</section></div>`;
+}
+
+async function outputAct(act) {
+  const o = S.out;
+  const id = o.sel;
+  o.msg = null;
+  delete o.errors[id];
+  if (act === "follow") { o.asking = id; o.text = ""; render(); $("#ofollow")?.focus(); return; }
+  if (S.offline) return;
+  let r;
+  if (act === "seen") {
+    const list = S.data.outputs;
+    const i = list.findIndex((x) => x.id === id);
+    r = await post("/api/outputs/seen", { id });
+    const next = list[i + 1] ?? list[i - 1];
+    if (next && r?.ok) o.sel = next.id;
+    if (location.hash.startsWith("#outputs/")) location.hash = "#outputs";
+  } else {
+    r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: act === "doc" ? "" : o.text });
+    if (r?.ok) { o.asking = null; o.text = ""; o.msg = act === "doc" ? "Saving it as a doc. The result will reach the Inbox." : "Asked. The answer will appear here."; }
+  }
+  if (r?.error) o.errors[id] = r.error;
+  render();
+}
+main.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-okey],[data-oact]");
+  if (!t) return;
+  if (t.dataset.okey) { S.out.sel = Number(t.dataset.okey); S.out.asking = null; S.out.msg = null; if (location.hash.startsWith("#outputs/")) location.hash = "#outputs"; render(); $(`[data-okey="${S.out.sel}"]`)?.focus(); }
+  else outputAct(t.dataset.oact);
+});
+main.addEventListener("input", (e) => { if (e.target.id === "ofollow") S.out.text = e.target.value; });
+
 // ---- ask bar ----
 const askIn = $("#ask-text");
 const askOut = $("#ask-out");
@@ -391,8 +473,13 @@ function renderAsk() {
     const chips = a.pick.projects.map((p) => `<button type="button" class="glass chip" data-pick="${esc(p)}" aria-pressed="${a.chosen.has(p)}">${esc(p)}</button>`).join("");
     askOut.innerHTML = `<div class="panel pick" role="group" aria-label="Pick a project"><p>Which project is this for?</p><p class="why">${esc(a.pick.why.replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, "."))}</p>
       ${chips ? `<div class="actions">${chips}<button type="button" class="glass" data-pick-go${a.chosen.size ? "" : " disabled"}>Start</button></div>` : ""}</div>`;
-  } else if (a.answer) askOut.innerHTML = `<div class="panel answer" role="status">${esc(a.answer)}</div>`;
-  else askOut.innerHTML = "";
+  } else if (a.watch) {
+    // The answer is a page on Outputs; the bar shows it is coming, then where it is.
+    const done = S.data.outputs.filter((x) => x.mission === a.watch.mission);
+    askOut.innerHTML = done.length >= a.watch.answers
+      ? `<div class="panel answer" role="status"><a class="textlink" href="#outputs/${done[0].id}">${esc(done[0].title)}</a> is ready on Outputs.</div>`
+      : `<div class="panel answer" role="status" aria-label="Working on it"><div class="skel-row"></div></div>`;
+  } else askOut.innerHTML = "";
 }
 async function ask(projects) {
   const text = askIn.value.trim();
@@ -403,7 +490,6 @@ async function ask(projects) {
   S.ask = { chosen: new Set(projects ?? []) };
   if (!r) S.ask.error = "Couldn't reach Muster. Try again?";
   else if (r.error) S.ask.error = `${r.error} Try again?`;
-  else if (r.kind === "answer") S.ask.answer = r.text;
   else if (r.kind === "pick") S.ask.pick = r;
   else if (r.kind === "proposal") {
     askIn.value = "";
@@ -411,7 +497,10 @@ async function ask(projects) {
     S.pp.sel = r.proposal;
     location.hash = "#proposals";
   }
-  else {
+  else if (r.kind === "started" && r.answers === r.jobs) {
+    askIn.value = "";
+    S.ask = { chosen: new Set(), watch: { mission: r.mission, answers: r.answers } };
+  } else {
     askIn.value = "";
     S.ask = { chosen: new Set() };
     location.hash = "#planner";
@@ -419,7 +508,7 @@ async function ask(projects) {
   renderAsk();
 }
 $("#ask").addEventListener("submit", (e) => { e.preventDefault(); ask(); });
-askIn.addEventListener("input", () => { if (S.ask.answer || S.ask.pick || S.ask.error) { S.ask = { chosen: new Set() }; renderAsk(); } });
+askIn.addEventListener("input", () => { if (S.ask.watch || S.ask.pick || S.ask.error) { S.ask = { chosen: new Set() }; renderAsk(); } });
 askIn.addEventListener("keydown", (e) => { if (e.key === "Escape") { S.ask = { chosen: new Set() }; renderAsk(); askIn.blur(); } });
 askOut.addEventListener("click", (e) => {
   const t = e.target.closest("[data-pick],[data-pick-go]");
@@ -714,8 +803,11 @@ function render() {
   $("#n-inbox").textContent = n ? String(n) : "";
   const np = S.data.proposals.filter((x) => x.state === "ready").length;
   $("#n-proposals").textContent = np ? String(np) : "";
+  const nu = S.data.outputs.filter((x) => !x.seen).length;
+  $("#n-outputs").textContent = nu ? String(nu) : "";
+  if (S.ask.watch) renderAsk();
   $("#merged").textContent = String(S.data.inbox.mergedToday);
-  ({ inbox: renderInbox, team: renderTeam, proposals: renderProposals, planner: renderPlanner, spaces: renderSpaces, code: renderCode, settings: renderSettings }[sc] ?? renderInbox)();
+  ({ inbox: renderInbox, team: renderTeam, proposals: renderProposals, outputs: renderOutputs, planner: renderPlanner, spaces: renderSpaces, code: renderCode, settings: renderSettings }[sc] ?? renderInbox)();
   if (keep) {
     const el = document.getElementById(keep) ?? $(`[data-key="${keep}"]`) ?? $(`[data-filter="${keep}"]`) ?? $(`[data-proj="${keep}"]`);
     el?.focus();

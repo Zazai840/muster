@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { OUTPUT_BRIEF } from "./page.ts";
 
 export const LEVELS = ["quick", "default", "careful"] as const;
 export type Level = (typeof LEVELS)[number];
@@ -43,7 +44,7 @@ export interface PromptInput {
 export function buildPrompt(i: PromptInput): string {
   const parts = [i.brief, `--- Muster process ---\n${text(i.level)}`];
   if (i.heldOut) parts.push(HELD_OUT_NOTE(BAR[i.level]));
-  parts.push(reportFormat(i.level));
+  parts.push(OUTPUT_BRIEF, reportFormat(i.level));
   if (i.rules) parts.push(rulesBlock(i.rules).trim());
   if (i.feedback)
     parts.push(
@@ -51,6 +52,10 @@ export function buildPrompt(i: PromptInput): string {
     );
   return parts.join("\n\n");
 }
+
+/** An Answer job reads the project and changes nothing; its words end in the output page. */
+export const buildAnswerPrompt = (brief: string) =>
+  `${brief}\n\n--- Muster: your role ---\nYou answer from the project in front of you. You may read it but not change it: any change fails the job and your answer is thrown away. Give the answer, shown as a page.\n\n${OUTPUT_BRIEF}`;
 
 export const buildTesterPrompt = (brief: string) => `${brief}\n\n--- Muster: your role ---\n${text("tester")}`;
 

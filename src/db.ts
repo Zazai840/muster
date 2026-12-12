@@ -25,12 +25,17 @@ export interface Project {
 export interface Routed {
   goal: string;
   level: Level;
+  /** Missing on a mission saved before jobs had kinds: it reads as a change. */
+  kind?: Kind;
   project: string | null;
   base: string | null;
   route: Route | Unsure;
   /** What the model call that routed it cost. */
   usage?: { costUsd: number | null; inputTokens: number | null; outputTokens: number | null };
 }
+
+/** What a job is for: an Answer reads the project and changes nothing; a Change builds on a branch. */
+export type Kind = "answer" | "change";
 
 export type Status = "pending" | "running" | "done" | "needs-you" | "failed" | "killed";
 
@@ -71,6 +76,11 @@ export interface Task {
   merging: string | null;
   started_at: number | null;
   finished_at: number | null;
+  kind: Kind;
+  /** The visual page the agent drew, as the HTML it sent; null when it sent none, and Muster then writes one (see output.ts). */
+  output: string | null;
+  /** 1 once the person pressed Got it on this job's output. */
+  seen: number;
 }
 
 /** A goal split into jobs. `proposed` waits for the person to approve the split; `started` has a run. */
@@ -158,6 +168,7 @@ export class Store {
     if (!cols.includes("facts")) this.db.exec("ALTER TABLE tasks ADD COLUMN facts TEXT");
     for (const c of ["project", "base", "route", "space"]) if (!cols.includes(c)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${c} TEXT`);
     if (!cols.includes("session")) this.db.exec("ALTER TABLE tasks ADD COLUMN session TEXT; ALTER TABLE tasks ADD COLUMN parent INTEGER; ALTER TABLE tasks ADD COLUMN merging TEXT");
+    if (!cols.includes("kind")) this.db.exec("ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'change'; ALTER TABLE tasks ADD COLUMN output TEXT; ALTER TABLE tasks ADD COLUMN seen INTEGER NOT NULL DEFAULT 0");
     if (!cols.includes("verdict")) this.db.exec("ALTER TABLE tasks ADD COLUMN verdict TEXT; ALTER TABLE tasks ADD COLUMN decided_at INTEGER");
   }
 
@@ -182,9 +193,9 @@ export class Store {
   /** A run whose tasks were already routed. A task with no project waits as needs-you until `assign`. */
   createRoutedRun(agent: string, concurrency: number, base: string, tasks: Routed[]): number {
     const runId = this.newRun(agent, concurrency, base);
-    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, status, cost_usd, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?)");
+    const ins = this.db.prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, status, cost_usd, input_tokens, output_tokens, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)");
     for (const t of tasks)
-      ins.run(runId, t.goal, t.level, t.project, t.base, JSON.stringify(t.route), t.project ? "pending" : "needs-you", t.usage?.costUsd ?? null, t.usage?.inputTokens ?? null, t.usage?.outputTokens ?? null);
+      ins.run(runId, t.goal, t.level, t.project, t.base, JSON.stringify(t.route), t.project ? "pending" : "needs-you", t.usage?.costUsd ?? null, t.usage?.inputTokens ?? null, t.usage?.outputTokens ?? null, t.kind ?? "change");
     return runId;
   }
 

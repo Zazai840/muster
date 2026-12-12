@@ -61,8 +61,10 @@
 2. Settings, Subscriptions: Claude, Codex and Gemini subscriptions [A43, A136]
 
 ## Ask a question [A134]
-1. Ask bar: the person asks a question; an agent answers right under the bar [A134]
-2. An agent's own question to the person goes to the Inbox, not the bar [A153]
+1. Ask bar: the person types any words; the Planner labels the job Answer, Change or Propose [A185]
+2. Ask bar: for an Answer, a loading line, then "is ready on Outputs" with a link; the page opens on Outputs [A134, A188]
+3. Outputs: Got it marks it read; Ask a follow-up and Save as a doc start a new job [A188]
+4. An agent's own question to the person goes to the Inbox, not the bar [A153]
 
 ## Open
 - The steps of Add project on Spaces

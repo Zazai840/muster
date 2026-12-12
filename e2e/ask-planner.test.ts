@@ -25,6 +25,7 @@ async function served(t: TestContext, spaces = 4) {
   store.addProject({ name: "web", repo: web.dir, aliases: [], spaces });
   store.addProject({ name: "api", repo: api.dir, aliases: [], spaces });
   const s = await startServe({ store, repo: web.dir, home, pollMs: 50, agent: "fake", agents: { fake: fakeAgent } });
+  process.env.E2E_HOME = home;
   t.after(async () => { await s.close(); store.close(); });
   return s;
 }
@@ -59,22 +60,60 @@ test("the ask bar is on every screen and the shortcut focuses it", async (t) => 
   assert.equal(await page.locator("#ask-out").innerText(), "", "first use shows nothing under the bar");
 });
 
-// Intent: A134, A169 - a question is answered right under the bar; an empty answer leaves the area closed; Escape clears it.
-test("a question is answered under the bar and starts no mission", async (t) => {
+// Intent: the captain's ask - "show me how muster works" ends in a drawn page; the bar says where it is and links to it.
+test("a show-me ask ends in a drawn page on Outputs", async (t) => {
   const s = await served(t);
   const page = await open(s.url);
-  await ask(page, "What does web do?");
-  await page.getByText("Answer: What does web do?").waitFor();
-  assert.equal(await page.locator("#ask-out [role=status]").count(), 1);
-  await shot(page, "ask-answer-1280-dark");
-  await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#ask-out").innerText(), "");
-  await page.locator("#ask-text").fill("");
-  await ask(page, "What is NOANSWER?");
-  await page.waitForFunction(() => !document.querySelector("#ask-out .skel-row"));
-  assert.equal(await page.locator("#ask-out").innerText(), "");
-  assert.equal(await page.locator("#ask-out").innerHTML(), "");
-  assert.equal(await page.evaluate(() => location.hash), "");
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out a").waitFor();
+  assert.equal(await page.evaluate(() => location.hash), "", "an answer keeps the person where they are");
+  await shot(page, "ask-output-ready-1280-dark");
+  await page.locator("#ask-out a").click();
+  const frame = page.locator("iframe.outframe");
+  await frame.waitFor();
+  assert.equal(await frame.getAttribute("sandbox"), "");
+  const doc = page.frameLocator("iframe.outframe");
+  await doc.locator("svg").first().waitFor();
+  assert.equal(await doc.locator("h1").innerText(), "show me how web works");
+  assert.equal(await page.locator("#n-outputs").innerText(), "1");
+  await shot(page, "outputs-page-1280-dark");
+  await page.getByRole("button", { name: "Got it" }).click();
+  await page.waitForFunction(() => document.querySelector("#n-outputs")?.textContent === "");
+  assert.deepEqual(await violations(page), []);
+});
+
+// Intent: DESIGN.md - light mode and the narrow window pass the same accessibility audit on Outputs, with the buttons in view.
+test("Outputs passes the accessibility audit in light mode at 880 px", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out a").waitFor();
+  const narrow = await open(s.url, { scheme: "light", width: 880, hash: "#outputs" });
+  await narrow.locator("iframe.outframe").waitFor();
+  assert.equal(await narrow.getByRole("button", { name: "Got it" }).isVisible(), true);
+  const box = await narrow.getByRole("button", { name: "Got it" }).boundingBox();
+  assert.ok(box && box.y + box.height <= 800, "the buttons sit inside the window");
+  await shot(narrow, "outputs-page-880-light");
+  assert.deepEqual(await violations(narrow), []);
+});
+
+// Intent: the goal - a page an agent wrote cannot run code in the window.
+test("a script inside an output page does not run", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url);
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out a").waitFor();
+  const id = (await (await fetch(`http://127.0.0.1:${s.port}/api/state`, { headers: { cookie: `muster=${s.token}` } })).json()).outputs[0].id;
+  // A hostile page in the store, as an agent could write one.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(process.env.E2E_HOME!, "muster.db"));
+  db.prepare("UPDATE tasks SET output=? WHERE id=?").run(`<p id="p">hostile</p><script>document.getElementById("p").dataset.ran="1"; fetch("/api/state")</script>`, id);
+  db.close();
+  await page.evaluate((i) => (location.hash = `#outputs/${i}`), id);
+  await page.locator("iframe.outframe").waitFor();
+  const frame = page.frames().find((f) => f !== page.mainFrame())!;
+  await frame.locator("#p").waitFor();
+  assert.equal(await frame.evaluate(() => document.getElementById("p")!.dataset.ran ?? null), null);
 });
 
 // Intent: A135, A171 - an unsure request asks for the project first; nothing starts until the person picks.

@@ -6,23 +6,25 @@ import { join } from "node:path";
 import { Store } from "../src/db.ts";
 import { fakeAgent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
-import { BIG_MISSION, isQuestion, progress, readPlan } from "../src/mission.ts";
+import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { fixtureRepo } from "./helpers.ts";
-
-// Intent: A134 - a question is answered under the bar; a request is not.
-test("a line is a question when it ends in ? or opens with a question word", () => {
-  for (const q of ["What does the router do?", "how do I add a space", "Is it safe?", "  Why is CI red"]) assert.equal(isQuestion(q), true, q);
-  for (const r of ["Add rate limits to the API", "Do the migration", "Whenever it fails, retry", "Whoever"]) assert.equal(isQuestion(r), false, r);
-});
 
 // Intent: A132 - the planner's answer splits a goal; an answer that cannot be used is refused, not guessed at.
 test("readPlan keeps jobs that name a known project and refuses anything else", () => {
   const ok = '{"jobs":[{"goal":"add a limiter","project":"api"},{"goal":" document it ","project":"docs"}]}';
-  assert.deepEqual(readPlan(`Here you go: ${ok}`, ["api", "docs"]), [{ goal: "add a limiter", project: "api" }, { goal: "document it", project: "docs" }]);
-  assert.deepEqual(readPlan('{"jobs":[{"goal":"x"}]}', ["api"]), [{ goal: "x", project: "api" }], "one project needs no name");
+  assert.deepEqual(readPlan(`Here you go: ${ok}`, ["api", "docs"]), [{ goal: "add a limiter", project: "api", kind: "change" }, { goal: "document it", project: "docs", kind: "change" }]);
+  assert.deepEqual(readPlan('{"jobs":[{"goal":"x"}]}', ["api"]), [{ goal: "x", project: "api", kind: "change" }], "one project needs no name; no label reads as a change");
   assert.equal(readPlan('{"jobs":[{"goal":"x","project":"nope"}]}', ["api", "docs"]), null);
   assert.equal(readPlan('{"jobs":[]}', ["api"]), null);
   assert.equal(readPlan("no json", ["api"]), null);
+});
+
+// Intent: the goal - the Planner labels each job Answer, Change or Propose; a label it does not know is refused, not guessed.
+test("readPlan reads each job's kind", () => {
+  const plan = '{"jobs":[{"goal":"explain it","kind":"answer"},{"goal":"build it","kind":"change"},{"goal":"options","kind":"propose"}]}';
+  assert.deepEqual(readPlan(plan, ["api"])!.map((j) => j.kind), ["answer", "change", "propose"]);
+  assert.equal(readPlan('{"jobs":[{"goal":"x","kind":"test"}]}', ["api"]), null);
+  assert.equal(readPlan('{"jobs":[{"goal":"x","kind":7}]}', ["api"]), null);
 });
 
 // Intent: A133, A173, A174 - one bar of done, running, waiting on you; queued is the unfilled part; failed does not pin a mission.
@@ -33,8 +35,8 @@ test("progress counts a mission's jobs by the Team table's states", () => {
   assert.equal(progress(["Waits on you"]).finished, false);
 });
 
-async function serving(t: TestContext, spaces = 2) {
-  const web = fixtureRepo([]);
+async function serving(t: TestContext, spaces = 2, files: Record<string, string> = {}) {
+  const web = fixtureRepo([], files);
   const api = fixtureRepo([]);
   const home = mkdtempSync(join(tmpdir(), "muster-home-"));
   const store = new Store(join(home, "muster.db"));
@@ -55,13 +57,75 @@ async function serving(t: TestContext, spaces = 2) {
   return { store, call, until };
 }
 
-// Intent: A134 - an agent answers a question; nothing is queued, and an empty answer comes back empty (A169).
-test("a question gets an answer and starts nothing", async (t) => {
+// Intent: the captain's ask - "show me how muster works" must end in a drawn page, with no file changed and no branch to merge.
+test("an Answer job ends in one output page and leaves no branch", async (t) => {
+  const { store, call, until } = await serving(t);
+  const r = await call("/api/ask", { text: "show me how web works" });
+  assert.deepEqual([r.kind, r.answers], ["started", 1]);
+  const st = await until((s) => s.outputs.length === 1);
+  const task = store.task(st.outputs[0].id)!;
+  assert.deepEqual([task.kind, task.branch, st.outputs[0].state, st.outputs[0].seen], ["answer", null, "done", false]);
+  assert.deepEqual([st.inbox.flagged.length, st.inbox.ready.length], [0, 0]);
+  const page = await call(`/api/output?id=${task.id}`);
+  assert.match(page.html, /<svg/);
+  assert.deepEqual(await call("/api/outputs/seen", { id: task.id }), { ok: true });
+  assert.equal((await call("/api/state")).outputs[0].seen, true);
+});
+
+// Intent: the goal - an Answer job runs read-only: a changed space fails the job, and its one output says so.
+test("an Answer job that changes a file fails and still has an output", async (t) => {
+  const { store, call, until } = await serving(t);
+  await call("/api/ask", { text: "show me what web does CHANGES" });
+  const st = await until((s) => s.outputs.length === 1);
+  assert.equal(st.outputs[0].state, "failed");
+  assert.equal(store.task(st.outputs[0].id)!.branch, null);
+  assert.match((await call(`/api/output?id=${st.outputs[0].id}`)).html, /read-only space/);
+});
+
+// Intent: the goal - an Answer whose agent sent no page still gets one, written by Muster from its words.
+test("an Answer with no page from the agent gets Muster's page", async (t) => {
+  const { call, until } = await serving(t);
+  await call("/api/ask", { text: "what is NOANSWER in web" });
+  const st = await until((s) => s.outputs.length === 1);
+  const { html } = await call(`/api/output?id=${st.outputs[0].id}`);
+  assert.match(html, /<h1>/);
+  assert.match(html, /<svg/);
+});
+
+// Intent: the goal - a Propose job brings options to Proposals and starts no task.
+test("a Propose job makes a proposal and no task", async (t) => {
   const { store, call } = await serving(t);
-  assert.deepEqual(await call("/api/ask", { text: "What does web do?" }), { kind: "answer", text: "Answer: What does web do?" });
-  assert.deepEqual(await call("/api/ask", { text: "What is NOANSWER?" }), { kind: "answer", text: "" });
+  const r = await call("/api/ask", { text: "@web propose a settings page" });
+  assert.equal(r.kind, "proposal");
+  assert.equal(store.proposals().length, 1);
   assert.equal(store.runIds().length, 0);
-  assert.equal(store.missions().length, 0);
+});
+
+// Intent: the goal - a Change keeps the pull-request shape in the Inbox, gains the page, and nothing merges by itself.
+test("a Change job waits in the Inbox as before and also has an output", async (t) => {
+  const { store, call, until } = await serving(t, 2, { "muster.json": JSON.stringify({ gate: "printf '# pass 2\\n# fail 0\\n'" }) });
+  const r = await call("/api/ask", { text: "@web add a limiter" });
+  assert.deepEqual([r.kind, r.answers], ["started", 0]);
+  const st = await until((s) => s.outputs.length === 1 && s.inbox.ready.length === 1);
+  const task = store.task(st.outputs[0].id)!;
+  assert.equal(task.kind, "change");
+  assert.ok(task.branch, "a change has its branch");
+  assert.equal(st.inbox.mergedToday, 0);
+  assert.equal(st.inbox.ready[0].id, task.id);
+  assert.match((await call(`/api/output?id=${task.id}`)).html, /<h1>/);
+});
+
+// Intent: the goal - Ask a follow-up starts a new Answer job in the project; Save as a doc starts a Change job.
+test("a follow-up on an output starts a new job of the chosen kind", async (t) => {
+  const { store, call, until } = await serving(t);
+  await call("/api/ask", { text: "show me how web works" });
+  const first = (await until((s) => s.outputs.length === 1)).outputs[0].id;
+  assert.deepEqual(await call("/api/outputs/follow-up", { id: first, kind: "answer", text: "and the tests?" }), { ok: true });
+  assert.deepEqual(await call("/api/outputs/follow-up", { id: first, kind: "change", text: "" }), { ok: true });
+  await until((s) => s.team.length === 3 && s.outputs.length >= 2);
+  assert.deepEqual(store.tasks(store.runIds()[1]).map((x) => x.kind), ["answer"]);
+  assert.deepEqual(store.tasks(store.runIds()[2]).map((x) => x.kind), ["change"]);
+  assert.match((await call("/api/outputs/follow-up", { id: first, kind: "answer", text: " " })).error, /Say what/);
 });
 
 // Intent: A135, A171 - when Muster cannot tell the project, it asks before anything starts; a pick starts the whole request.

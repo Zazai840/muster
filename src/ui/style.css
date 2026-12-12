@@ -231,3 +231,9 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .cnote textarea { background: var(--glass); color: var(--text); border: 1px solid var(--glass-edge); border-radius: var(--radius); padding: var(--sm); font: inherit; resize: vertical; }
 .row-btns { display: flex; gap: var(--sm); }
 .detail.codeview .actions { margin-top: var(--lg); }
+
+.detail.outview { display: flex; flex-direction: column; }
+.detail.outview .actions { margin-top: var(--lg); }
+.outframe { width: 100%; flex: 1; min-height: 240px; border: 1px solid var(--panel-edge); border-radius: var(--radius); background: #1C1C1E; margin-top: var(--md); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text); flex: none; }
+.row .ptitle { flex: 1; min-width: 0; }

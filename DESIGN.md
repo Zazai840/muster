@@ -108,7 +108,7 @@ components:
 
 ## Layout
 - Keep the layout: the person would miss it if it went. [A147]
-- A left sidebar, as in Linear, moves between Inbox, Proposals, Team, Spaces, Code and Planner. [A34, A64, A91]
+- A left sidebar, as in Linear, moves between Inbox, Proposals, Outputs, Team, Spaces, Code and Planner. [A34, A64, A91, A186]
 - Sidebar items carry icons with labels; the sidebar can collapse to icons only. [A108]
 - The sidebar shows a Merged today count. Settings is the last item of the sidebar, below it. [A144, A157]
 - The ask bar sits on every screen. [A34]
@@ -146,6 +146,9 @@ components:
 - The main button on a screen is button-main: a {colors.primary} edge and bold text. [A93]
 - Buttons are {size.button} high; that height applies to buttons only. [A92, A94]
 - Rows are the list-row component. [A88, A89, A94]
+
+## Outputs
+- Outputs uses a list on the left and the page on the right, in a frame with no scripts and no network. Agent pages sit on {colors.neutral} with {colors.surface} panels in either theme. Got it is the one main button. [A185, A186, A188]
 
 ## Code
 - Code reads a result's diff: changed files in a list on the left, the picked file's changes on the right, as the Inbox lays out list and detail. Type is the body font; added and removed lines carry a + or − sign in success or danger, with no fill behind them. [A182, A183]

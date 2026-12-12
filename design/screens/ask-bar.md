@@ -1,7 +1,8 @@
 # Ask bar
 
 Pattern: a bar on every screen, opened with ⌘K [A34, A120]
-A question is answered by an agent right under the bar [A134]
+The Planner labels each job Answer, Change or Propose [A185]. An Answer job is read-only and its page appears on Outputs; right under the bar a loading line becomes "<title> is ready on Outputs." with a link [A134, A188]
+A mission with a Change job opens the Planner; a Propose job opens Proposals [A188]
 Muster works out the space from the words; when it cannot tell, it asks the person to pick before anything starts [A17, A135]
 
 | State | Answer |
