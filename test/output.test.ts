@@ -571,6 +571,11 @@ test("reading a deeply nested or huge page stays fast", () => {
     // Intent: finding output-nested-geometry-context - an attribute selector credits only a shape that carries that attribute.
     ["<style>[data-role=\"flow box\"]{width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>[data-role]{width:9px;height:9px}</style><svg><rect class='p' data-role/></svg>", true, false],
+    // Intent: finding output-nested-geometry-context (round 24) - a word inside another attribute's value is not an attribute name, and a different value of the same attribute is not the one the rule asks for.
+    ["<style>[data-role]{width:9px;height:9px}</style><svg><rect class='data-role'/></svg>", false, false],
+    ["<style>[data-role=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='b'/></svg>", false, false],
+    ["<style>[data-role=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='a'/></svg>", true, false],
+    ["<style>[data-role~=\"a\"]{width:9px;height:9px}</style><svg><rect data-role='b a'/></svg>", true, false],
     ["<style>:is(.p .legend){width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>:where(.legend .p){width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
