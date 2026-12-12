@@ -1,6 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
@@ -8,8 +9,8 @@ import { fakeAgent, type Agent } from "../src/agents.ts";
 import { startServe } from "../src/serve.ts";
 import { fixtureRepo, fakeGithub } from "./helpers.ts";
 import { gatePlan } from "../validation/plan-gate.ts";
-import { servedEnv } from "../validation/served-env.ts";
-import { startCheckService, applyServedEnv, CHECK_PROJECT } from "../validation/serve-check.ts";
+import { servedEnv, applyServedEnv } from "../validation/served-env.ts";
+import { startCheckService, CHECK_PROJECT } from "../validation/serve-check.ts";
 
 // Intent: the paid production check's finding "production-check-gate-dispatch-evidence" - the Planner's reply decides whether anything starts, so this runs the gate through the
 // real service: a reply that is not exactly one Answer on the one project creates no job and launches no Answer, and a qualifying reply starts exactly one, unchanged.
@@ -107,4 +108,35 @@ test("the check launcher puts the plan gate in front of dispatch: two jobs creat
   assert.ok(r.error);
   assert.equal(s.store.runIds().length, 0);
   assert.equal(roles.includes("answer"), false);
+});
+
+// Intent: the finding "production-check-resource-isolation" - the executable the paid check starts applies the scrubbed environment before the agent runs, so the environment each call is
+// launched with is the disposable one, with no account, endpoint or provider routing of the person's. The stand-in agent records it; no account or key is used.
+test("the check executable launches every call with the scrubbed environment and removes its home on exit", async () => {
+  const polluted = { ...process.env, MUSTER_CHECK_AGENT: "stand-in", ANTHROPIC_API_KEY: "sk-fixture", ANTHROPIC_BASE_URL: "https://elsewhere.invalid", CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "someone", GH_TOKEN: "t", HOME: "/Users/not-this-one" };
+  const child = spawn(process.execPath, ["validation/run-check.ts"], { env: polluted, stdio: ["ignore", "pipe", "inherit"] });
+  const exited = new Promise<void>((ok) => child.once("close", () => ok()));
+  try {
+    const line: string = await new Promise((ok, fail) => {
+      let buf = "";
+      child.stdout!.on("data", (d) => { buf += d; if (buf.includes("\n")) ok(buf); });
+      child.once("close", () => fail(new Error("the launcher exited before serving")));
+    });
+    const { port, token, home } = JSON.parse(line);
+    const r = await fetch(`http://127.0.0.1:${port}/api/ask`, { method: "POST", headers: { cookie: `muster=${token}`, "content-type": "application/json" }, body: JSON.stringify({ text: "show me how muster works" }) }).then((x) => x.json());
+    assert.equal(r.kind, "started");
+    for (let i = 0; i < 100 && !existsSync(join(home, "launch-env-answer.json")); i++) await new Promise((ok) => setTimeout(ok, 50));
+    for (const role of ["plan", "answer"]) {
+      const seen = JSON.parse(readFileSync(join(home, `launch-env-${role}.json`), "utf8"));
+      assert.equal(seen.HOME, home, `${role}: the disposable home`);
+      assert.equal(seen.CLAUDE_CONFIG_DIR, home);
+      assert.equal(seen.ANTHROPIC_API_KEY, "sk-fixture", `${role}: the one key kept`);
+      for (const gone of ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "AWS_PROFILE", "GH_TOKEN"]) assert.equal(gone in seen, false, `${role}: ${gone} is gone`);
+    }
+    child.kill("SIGTERM");
+    await exited;
+    assert.equal(existsSync(home), false, "the disposable home is removed");
+  } finally {
+    child.kill("SIGKILL");
+  }
 });

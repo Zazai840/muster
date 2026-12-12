@@ -8,3 +8,10 @@ export function servedEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.Process
   for (const [k, v] of Object.entries(base)) if (v !== undefined && (KEEP.includes(k) || k.startsWith(KEEP_PREFIX))) env[k] = v;
   return { ...env, HOME: home, CLAUDE_CONFIG_DIR: home };
 }
+
+/** Replaces a process environment, in place, with the scrubbed one; the paid check's process is dedicated, so nothing else reads what is gone. */
+export function applyServedEnv(target: NodeJS.ProcessEnv, home: string): void {
+  const next = servedEnv(target, home);
+  for (const k of Object.keys(target)) delete target[k];
+  Object.assign(target, next);
+}
