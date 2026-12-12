@@ -12,7 +12,7 @@ import { killTask, recover, runFleet, type ProjectMap } from "./fleet.ts";
 import { approve, approveReady, drop, inbox, sendBack } from "./inbox.ts";
 import { conflictFixer } from "./conflict.ts";
 import { routeLines } from "./route.ts";
-import { startServe } from "./serve.ts";
+import { loadSettings, startServe } from "./serve.ts";
 import { standinGithub } from "./spaces.ts";
 
 const USAGE = `usage:
@@ -134,7 +134,7 @@ function status(runId: number) {
 
 async function drive(runId: number) {
   const provider = new LocalProvider(repo);
-  await runFleet({ store, runId, provider, repo, projects: projectMap(runId) });
+  await runFleet({ store, runId, provider, repo, projects: projectMap(runId), caps: () => loadSettings().caps });
   status(runId);
   const failed = store.tasks(runId).some((t) => t.status === "failed");
   process.exitCode = failed ? 1 : 0;

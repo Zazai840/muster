@@ -1229,3 +1229,9 @@ shown: a new Licence section at the foot of Settings; a Licence link at the foot
 picked: A Licence link at the foot of Settings that opens the full text in place of the sections, with a Back control
 where: card muster-licence-placement
 note: Settings keeps its five sections as drawn; the link sits below them and the text is at #settings/licence.
+
+## A200 · spend cap · 2026-12-12
+asked: Spend cap that stops runaway agents (part of the free-release plan; refines A11, A47, A66)
+picked: A per-job and a per-day cap in Settings; an agent over it is stopped and its result flagged as over its cost cap; where a subscription reports no dollars, tokens are counted
+where: card muster-free-release-plan (part 4)
+note: builder's calls, not asked. Four caps in Settings under Cost: most one job may cost and most a day may cost, in dollars, and the same two in tokens. Dollars count for an agent that reports a price and tokens for one that does not, so a job is counted in one unit only. Defaults are $5 a job, $50 a day, 2,000,000 tokens a job and 20,000,000 a day; an empty box is no cap. An agent that has crossed a cap never starts its next step (the held-out tester, a code round, a review); an agent that crosses it inside one call cannot be interrupted and is caught when that call ends. A job stopped before it finished waits on the person (Team: Waits on you; Outputs: Flagged: Over its cost cap, with the numbers) and notifies under "An agent is stuck or over its cost cap". A change that finished but crossed a cap keeps its proof and is flagged in the Inbox instead of joining the ready pile. Caps are always entered in dollars and tokens whatever Cost shows, as the allowance and exchange rate already are.

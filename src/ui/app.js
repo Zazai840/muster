@@ -760,6 +760,7 @@ async function save(patch) {
     render();
   }
 }
+const CAPS = [["jobUsd", "Most one job may cost, in dollars"], ["dayUsd", "Most a day may cost, in dollars"], ["jobTokens", "Most one job may use, in tokens"], ["dayTokens", "Most a day may use, in tokens"]];
 const radio = (name, v, label, cur) => `<label><input type="radio" name="${name}" value="${v}"${cur === v ? " checked" : ""}> ${label}</label>`;
 
 // The licence text (A28) is one page of Settings: #settings/licence shows it in place of the sections, with a Back control.
@@ -804,6 +805,10 @@ function renderSettings() {
       <fieldset><legend class="vh">Show cost as</legend>${radio("currency", "usd", "Dollars", st.currency)}${radio("currency", "gbp", "Pounds", st.currency)}${radio("currency", "share", "Share of the subscription", st.currency)}</fieldset>
       ${st.currency === "gbp" ? `<label>Pounds per dollar <input type="number" step="0.01" min="0.01" id="rate" value="${st.gbpPerUsd}"></label>` : ""}
       ${st.currency === "share" ? `<label>Monthly allowance in dollars <input type="number" step="1" min="1" id="allow" value="${st.allowanceUsd}"></label>` : ""}
+      <fieldset class="caps"><legend>Spending caps</legend>
+        ${CAPS.map(([k, l]) => `<label>${l} <input type="number" step="any" min="0.01" data-cap="${k}" value="${st.caps[k] ?? ""}" placeholder="No cap"></label>`).join("")}
+        <p class="muted">An agent over a cap is stopped and its result is flagged. Tokens count only for agents that report no price. Leave a box empty for no cap.</p>
+      </fieldset>
     </section>
     <section class="panel" aria-labelledby="h-notif"><h2 id="h-notif">Notifications and sound</h2>
       ${events.map(([k, l]) => `<label><input type="checkbox" data-notify="${k}"${st.notify[k] ? " checked" : ""}> ${l}</label>`).join("")}
@@ -1119,6 +1124,7 @@ main.addEventListener("change", (e) => {
   if (t.name === "theme" || t.name === "currency") save({ [t.name]: t.value });
   else if (t.dataset.notify) save({ notify: { [t.dataset.notify]: t.checked } });
   else if (t.id === "rate") save({ gbpPerUsd: Number(t.value) });
+  else if (t.dataset.cap) save({ caps: { [t.dataset.cap]: t.value === "" ? null : Number(t.value) } });
   else if (t.id === "allow") save({ allowanceUsd: Number(t.value) });
 });
 
