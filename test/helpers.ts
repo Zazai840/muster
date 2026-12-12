@@ -1,5 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, realpathSync } from "node:fs";
+import { after } from "node:test";
+import assert from "node:assert/strict";
+import { codexAnswerHome } from "../src/agents.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Store } from "../src/db.ts";
@@ -99,3 +102,18 @@ export async function served(n: number, github: GitHub = fakeGithub()) {
   return { fx, store, s, home, call, done: async () => { await s.close(); store.close(); } };
 }
 
+
+/**
+ * The Codex Answer home is a fixed folder under the temp directory. A test file calls this once so that folder, and everything it deletes, is under a temp directory of the file's own on every platform (Windows reads TEMP and TMP, not TMPDIR).
+ * Returns the home after checking it resolves inside that directory; a fixture touches the home only through the returned function.
+ */
+export function ownCodexHome(): () => string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "muster-test-")));
+  for (const k of ["TMPDIR", "TMP", "TEMP"]) process.env[k] = root;
+  after(() => rmSync(root, { recursive: true, force: true }));
+  return () => {
+    const home = codexAnswerHome();
+    assert.ok(home.startsWith(join(root, "muster-codex-answer-")), `the Answer home ${home} is not under this file's own temp directory ${root}`);
+    return home;
+  };
+}

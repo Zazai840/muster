@@ -77,6 +77,28 @@ function matchesSelf(sel: string): boolean {
   return list(0);
 }
 
+/** The part of a selector that names the element a rule sizes: each list item's last compound, with `:not()`, `:has()` and other functions dropped (`:is()` and `:where()` kept), so an ancestor, a sibling or an excluded name is never credited. */
+function subject(sel: string): string {
+  let out = "", cur = "", depth = 0, moved = false;
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === ":") {
+      const m = /^:{1,2}([\w-]+)\(/.exec(sel.slice(i, i + 40));
+      if (m && !/^(?:is|where|matches)$/i.test(m[1])) {
+        let d = 0, j = i + m[0].length - 1;
+        for (; j < sel.length; j++) { if (sel[j] === "(") d++; else if (sel[j] === ")" && --d === 0) break; }
+        i = j; continue;
+      }
+    }
+    if (ch === "(") depth++; else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (!depth && ch === ",") { out += " " + cur; cur = ""; moved = false; continue; }
+    if (!depth && /[\s>+~]/.test(ch)) { moved = true; continue; }
+    if (moved && !depth) { cur = ""; moved = false; }
+    cur += ch;
+  }
+  return out + " " + cur;
+}
+
 /**
  * What the page's stylesheets can size, read once in a single pass: the names (tags, `.class`, `#id`) in the selectors of rules that set a geometry property.
  * `any` is set by a universal or attribute selector of such a rule. null when the page has no stylesheet. A rule that only sets colour sizes nothing.
@@ -103,7 +125,7 @@ function rulesOf(html: string): Rules | null {
         if (o && (o.geo || GEOMETRY.test(css.slice(chunk, i)))) {
           // A conditional or other at-rule has no elements of its own: inside a rule, what it sets applies to that rule's element; at the top level its inner rules name themselves.
           if (o.sel.trim().startsWith("@")) { if (open.length) open[open.length - 1].geo = true; chunk = i + 1; continue; }
-          name(o.sel);
+          name(subject(o.sel));
           // A nested selector whose last compound is `&` (`&`, `&:hover`, `.q &`) can match the enclosing shape itself, so its geometry may size that shape; `& .q` and `& > .q` only match descendants.
           if (open.length && matchesSelf(o.sel)) open[open.length - 1].geo = true;
         }

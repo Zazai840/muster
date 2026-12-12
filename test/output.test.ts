@@ -1,23 +1,20 @@
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
-import { answerRefusal, claudeAgent, codexAgent, codexAnswerHome, fakeAgent, type Agent } from "../src/agents.ts";
+import { answerRefusal, claudeAgent, codexAgent, fakeAgent, type Agent } from "../src/agents.ts";
 import { killTask, runFleet } from "../src/fleet.ts";
 import { LocalProvider, currentCommit } from "../src/space.ts";
-import { fixtureRepo } from "./helpers.ts";
+import { ownCodexHome, fixtureRepo } from "./helpers.ts";
 import { OUTPUT_BRIEF, outputFor, pageAndWords, readableOf, pageFor, splitOutput, type EndState } from "../src/output.ts";
 import { drawing, drawsSomething, drawsSurely, plainText } from "../src/page.ts";
 import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
 import { buildPrompt, parseReport } from "../src/rigor.ts";
 
-// The Codex Answer home is a fixed folder under the temp directory, so this file works under a temp directory of its own and never touches the one a real Answer uses.
-const ownTmp = mkdtempSync(join(tmpdir(), "muster-test-"));
-process.env.TMPDIR = ownTmp;
-after(() => rmSync(ownTmp, { recursive: true, force: true }));
+const answerHome = ownCodexHome();
 
 const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 0" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "no testCommand in muster.json" }, report: { state: "ok", title: "feat: add a limiter", sides: true } });
 
@@ -166,11 +163,18 @@ test("the fallback carries the tail of an answer near the display limit", () => 
 
 // Intent: finding output-fallback-cutoff-mismatch - sections are read from the whole report before the display budget, so a long Why or report never hides Before and After, and the carried copy is the displayed text.
 test("a long Change report keeps Before and After and the carried copy matches the page", () => {
-  const long = "word ".repeat(30_000);
+  // Marks typed at known depths, so a cut that keeps only a short head of a long section loses them.
+  const long = `${"word ".repeat(4_000)}MIDMARK ${"word ".repeat(26_000)}ENDMARK`;
   const report = (why: string) => `Title: feat: x\n## Intent\n${why}\n## What changed\n${long}\n## Before\nBEFOREMARK\n## After\nAFTERMARK\n## Verified\nCHECKSMARK\n## Risk\nlow\n## Not done\nnothing`;
-  for (const t of [task({ status: "done", finished_at: 5, facts: FACTS, result: report("People asked.") }), task({ status: "done", finished_at: 5, facts: FACTS, goal: `${"goal ".repeat(40_000)}GOALTAIL`, result: report("").replace("## Intent\n\n", "") })]) {
+  const goal = `${"goal ".repeat(2_000)}WHYMARK ${"goal ".repeat(38_000)}GOALTAIL`;
+  for (const t of [task({ status: "done", finished_at: 5, facts: FACTS, result: report("People asked.") }), task({ status: "done", finished_at: 5, facts: FACTS, goal, result: report("").replace("## Intent\n\n", "") })]) {
     const out = pageAndWords(t)!;
-    for (const m of ["BEFOREMARK", "AFTERMARK", "CHECKSMARK"]) { assert.ok(out.html.includes(m), `the page shows ${m}`); assert.ok(out.carried.includes(m), `a follow-up carries ${m}`); }
+    const marks = ["BEFOREMARK", "AFTERMARK", "CHECKSMARK", "MIDMARK", ...(t.goal === goal ? ["WHYMARK"] : [])];
+    for (const m of marks) { assert.ok(out.html.includes(m), `the page shows ${m}`); assert.ok(out.carried.includes(m), `a follow-up carries ${m}`); }
+    // Each short section sits under its own heading, in the order a person reads them, with the long ones before them not swallowing them.
+    const at = (h: string) => out.html.indexOf(`<h2>${h}</h2>`);
+    assert.ok(at("Why") < at("What changed") && at("What changed") < at("Before") && at("Before") < at("After") && at("After") < at("Checks"), "sections in order");
+    assert.ok(out.html.slice(at("Before"), at("After")).includes("BEFOREMARK") && out.html.slice(at("After"), at("Checks")).includes("AFTERMARK"), "each mark under its own heading");
     assert.ok(out.carried.length <= 50_000 + 2_000, `carried ${out.carried.length}`);
     assert.equal(out.carried, plainText(out.html).slice(0, 52_000), "what is carried is what the page shows");
   }
@@ -244,6 +248,32 @@ test("a Stop during the Answer's policy check starts no agent", async () => {
   }) as any;
   setTimeout(() => killTask(store, id), 150);
   await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } }, policy: { claude: [], codex: [], probe: { env: { ANTHROPIC_API_KEY: "k" }, platform: "linux", resolve, enforced: () => true } } });
+  assert.deepEqual(launched, [], "no agent started");
+  assert.equal(store.task(id)!.status, "killed");
+});
+
+// Intent: finding answer-stop-during-admission - a Stop that arrives while the space is being made read-only, the last step before the agent starts, also ends the Answer without a launch.
+test("a Stop during the Answer's final space preparation starts no agent", async () => {
+  const fx = fixtureRepo([]);
+  const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
+  const base = await currentCommit(fx.dir);
+  const run = store.createRoutedRun("claude", 1, base, [{ goal: "show how it reads", kind: "answer", level: "default", project: "web", base, route: { how: "assigned" as const, why: "t" } }]);
+  const [id] = store.tasks(run).map((t) => t.id);
+  // A chmod that announces itself and then takes a while, only for the lock that makes the space read-only.
+  const shim = mkdtempSync(join(tmpdir(), "muster-shim-")), started = join(shim, "started");
+  writeFileSync(join(shim, "chmod"), `#!/bin/sh\ncase "$2" in a-w) : > '${started}'; sleep 0.8;; esac\nexec /bin/chmod "$@"\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${shim}:${path}`;
+  const launched: string[] = [];
+  const agent: Agent = async (c) => { launched.push(c.role ?? "none"); return fakeAgent(c); };
+  const resolve = (async () => ({ effective: {}, provenance: {}, sources: [], machinePolicy: { didNotLoad: false } })) as any;
+  const stop = (async () => { while (!existsSync(started)) await new Promise((r) => setTimeout(r, 10)); killTask(store, id); })();
+  try {
+    await runFleet({ store, runId: run, provider: new LocalProvider(fx.dir), repo: fx.dir, agent, projects: { web: { repo: fx.dir, spaces: 1, warm: false } }, policy: { claude: [], codex: [], probe: { env: { ANTHROPIC_API_KEY: "k" }, platform: "linux", resolve, enforced: () => true } } });
+    await stop;
+  } finally {
+    process.env.PATH = path;
+  }
   assert.deepEqual(launched, [], "no agent started");
   assert.equal(store.task(id)!.status, "killed");
 });
@@ -480,6 +510,12 @@ test("reading a deeply nested or huge page stays fast", () => {
     ["<style>.p{:has(:is(&)){width:9px}}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>.p{:is(:not(&)){width:9px}}</style><svg><rect class='p'/></svg>", false, false],
     ["<style>.p{:is(:is(&, .z)){width:9px}}</style><svg><rect class='p'/></svg>", true, false],
+    // Intent: finding output-nested-geometry-context - a rule sizes only the element its last compound names: an ancestor, a sibling and an excluded name are not the shape.
+    ["<style>.p .legend{width:9px;height:9px}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>svg{:not(.p){width:9px;height:9px}}</style><svg><rect class='p'/></svg>", false, false],
+    ["<style>.legend + .z{width:9px;height:9px}</style><svg><rect class='legend'/></svg>", false, false],
+    ["<style>.legend .p{width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
+    ["<style>.q, .p:hover{width:9px;height:9px}</style><svg><rect class='p'/></svg>", true, false],
   ] as const) assert.deepEqual(drawing(h), { some, surely }, h);
   assert.equal(drawsSomething("<style>.p{&:hover{width:9px}}</style><svg><rect class='p'/></svg>"), true, "geometry through a nested &:hover");
   assert.equal(drawsSomething("<style>@media (min-width:1px){.a{width:9px}}</style><svg><rect class='media'/></svg>"), false, "the enclosing block is not credited with its child's geometry");
@@ -629,9 +665,9 @@ test("a Codex Answer gets an empty scratch home and the key from the environment
   try {
     const ctx = { goal: "g", cwd: tmpdir(), signal: new AbortController().signal, isolated: true, onPid: () => {} };
     assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: [] key=stand-in", "no file of the person's home, sign-in included, is in the Answer's");
-    assert.equal(readFileSync(seen, "utf8").trim(), codexAnswerHome());
+    assert.equal(readFileSync(seen, "utf8").trim(), answerHome());
     assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
-    const mine = codexAnswerHome();
+    const mine = answerHome();
     // A link an earlier build left is removed; a configuration file, a regular sign-in file or a home open to other accounts is refused before Codex starts.
     symlinkSync(join(home, "auth.json"), join(mine, "auth.json"));
     assert.equal((await codexAgent({ ...ctx, role: "answer" })).summary, "home: [] key=stand-in");
@@ -645,7 +681,7 @@ test("a Codex Answer gets an empty scratch home and the key from the environment
     chmodSync(mine, 0o755);
     await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not private/);
   } finally {
-    rmSync(codexAnswerHome(), { recursive: true, force: true });
+    rmSync(answerHome(), { recursive: true, force: true });
     delete process.env.SEEN;
     for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]], ["CODEX_API_KEY", save[2]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }

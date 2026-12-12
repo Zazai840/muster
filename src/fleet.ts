@@ -108,6 +108,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
     const onPid = (pid: number) => store.update(t.id, { agent_pid: pid, agent_started: procStart(pid) });
     const call = async (ctx: Parameters<Agent>[0], who: Agent = agent) => {
       try {
+        // An agent never starts once Stop has been pressed, however late in the preparation.
+        ctx.signal.throwIfAborted();
         const r = await who(ctx);
         spend(r);
         if (ctx.role === "code" && r.session) session = r.session;
@@ -160,6 +162,8 @@ export async function runFleet(o: FleetOptions): Promise<void> {
         let r!: AgentResult;
         await chmod("a-w");
         try {
+          // A Stop during the permission change above is the last one the agent could miss.
+          ac.signal.throwIfAborted();
           try {
             r = await call({ goal: buildAnswerPrompt(t.goal), brief: t.goal, role: "answer", cwd: dir, signal: ac.signal, isolated: space.isolated, onPid });
           } catch (e) {

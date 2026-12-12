@@ -173,14 +173,16 @@ const enforced = (_agent: string): boolean => false;
 
 /**
  * Why an agent cannot run an Answer job here, or null. An Answer runs only where its read-only boundary is verified before it starts; anything else is refused with a reason.
- * Each local condition below is necessary, not enough: the last gate (`enforced`) admits a setup only once a check has seen its boundary hold.
+ * `enforced` admits a Claude or Codex setup only once a check has seen its boundary hold; the local conditions after it are necessary, not enough, and apply only to a setup that passed it.
  * - Claude: no managed file, an API key (an account sign-in can receive policy from a service), and a clean read of the policy the SDK can see (which is only the cached service policy).
  * - Codex: no system configuration, not Windows, and an API key in CODEX_API_KEY: a saved sign-in is renewed under a lock that the person's own Codex session does not share with Muster.
  * - Gemini has no read-only mode.
  */
 export async function answerRefusal(agent: string, claude: readonly string[] = MANAGED_CLAUDE, codex: readonly string[] = SYSTEM_CODEX, probe: Probe = {}): Promise<string | null> {
   const env = probe.env ?? process.env, platform = probe.platform ?? process.platform;
-  if (!READ_ONLY_AGENTS.includes(agent)) return `${agent} cannot be kept read-only yet, so it does not run Answer jobs. Use Claude or Codex for this team.`;
+  if (!READ_ONLY_AGENTS.includes(agent)) return `${agent} cannot be kept read-only yet, so it does not run Answer jobs.`;
+  // First, so a setup nothing can admit is refused at once, without reading its policy or telling the person to configure a key that would not help.
+  if ((agent === "claude" || agent === "codex") && !(probe.enforced ?? enforced)(agent)) return `Muster has not verified that ${agent === "claude" ? "Claude" : "Codex"}'s read-only limit holds on this computer, so it does not run Answer jobs here.`;
   if (agent === "claude") {
     if (claude.some(present)) return "A managed Claude policy on this computer can add hooks or servers that Muster cannot switch off, so Claude does not run Answer jobs here.";
     if (!env.ANTHROPIC_API_KEY) return "Claude runs Answer jobs only with an API key in ANTHROPIC_API_KEY. A signed-in account can receive policy from a service that Muster cannot see, so Claude does not run Answer jobs here.";
@@ -197,7 +199,6 @@ export async function answerRefusal(agent: string, claude: readonly string[] = M
     if (platform === "win32") return "Codex's read-only sandbox is not verified on Windows, so Codex does not run Answer jobs here.";
     if (!env.CODEX_API_KEY) return "Codex runs Answer jobs only with an API key in CODEX_API_KEY. A saved sign-in is renewed under a lock your own Codex session does not share with Muster, so Codex does not run Answer jobs here.";
   }
-  if ((agent === "claude" || agent === "codex") && !(probe.enforced ?? enforced)(agent)) return `Muster has not verified that ${agent === "claude" ? "Claude" : "Codex"}'s read-only limit holds on this computer, so it does not run Answer jobs here.`;
   return null;
 }
 

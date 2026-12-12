@@ -434,21 +434,27 @@ const docs = new Map();
 const frameDocOf = (html, light) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${frameCss(light)}</style>${sanitize(html)}`;
 // A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
 const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
-function shownDoc(id, page) {
-  const key = pageKey(id), kept = docs.get(id), light = isLight();
+// The same Answer can be open under the bar and on Outputs; each surface keeps its own words state, defaulting to what the page asked for.
+const openOf = (key, surface) => S.out.open[`${key}#${surface}`] ?? S.out.open[key];
+function shownDoc(id, page, surface) {
+  const key = pageKey(id), slot = `${surface}:${id}`, kept = docs.get(slot), light = isLight();
   if (kept && kept.key === key && kept.page === page && kept.light === light) return kept;
   const w = S.out.words[key];
   // The cleaned page may draw less than it says (a stylesheet can hide words), so the words stay readable under it, open when the page carries a stylesheet.
-  const alt = w ? `<details class="words" data-o="${id}"${S.out.open[key] ? " open" : ""}><summary>Read it as text</summary><p class="textalt">${esc(w)}</p></details>` : "";
-  const entry = { key, page, light, markup: esc(frameDocOf(page, light)), alt };
-  docs.set(id, entry);
+  const entry = { key, page, light, markup: esc(frameDocOf(page, light)), text: w ? `<p class="textalt">${esc(w)}</p>` : "" };
+  docs.set(slot, entry);
   const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
-  for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);
+  for (const k of docs.keys()) if (!live.has(Number(k.slice(k.indexOf(":") + 1))) && k !== slot) docs.delete(k);
   return entry;
 }
-// What the reader opened or closed is kept under the page's key, so a repaint (a change of Appearance, a refreshed state) builds the words as they left them.
-document.addEventListener("toggle", (e) => { const o = e.target.dataset?.o; if (o && e.target.classList.contains("words") && S.data) S.out.open[pageKey(Number(o))] = e.target.open; }, true);
-const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${shownDoc(id, page).markup}"></iframe>${shownDoc(id, page).alt}`;
+// What the reader opened or closed is kept per page and surface, so a repaint (a change of Appearance, a refreshed state) builds each copy as they left it.
+document.addEventListener("toggle", (e) => { const o = e.target.dataset?.o; if (o && e.target.classList.contains("words") && S.data) S.out.open[`${pageKey(Number(o))}#${e.target.dataset.s}`] = e.target.open; }, true);
+// The disclosure is built each time from the surface's current state; only the escaped page and words are cached.
+const frameFor = (id, title, page, cls = "outframe") => {
+  const d = shownDoc(id, page, cls);
+  const alt = d.text ? `<details class="words" data-o="${id}" data-s="${cls}"${openOf(d.key, cls) ? " open" : ""}><summary>Read it as text</summary>${d.text}</details>` : "";
+  return `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${d.markup}"></iframe>${alt}`;
+};
 async function loadPage(id) {
   const key = pageKey(id);
   if (S.out.pages[key] !== undefined) return;
@@ -460,7 +466,8 @@ async function loadPage(id) {
   S.out.open[key] = !!r.open;
   S.out.pages[key] = r.html ?? { error: r.error };
   // Entries kept under an earlier state or note of the same job are superseded.
-  for (const k of Object.keys(S.out.pages)) if (k !== key && k.startsWith(`${id}|`)) { delete S.out.pages[k]; delete S.out.words[k]; delete S.out.open[k]; }
+  for (const k of Object.keys(S.out.pages)) if (k !== key && k.startsWith(`${id}|`)) { delete S.out.pages[k]; delete S.out.words[k]; }
+  for (const k of Object.keys(S.out.open)) if (k.startsWith(`${id}|`) && !k.startsWith(`${key}`)) delete S.out.open[k];
   if (S.ask.watch) renderAsk();
   if (screen() === "outputs") render();
 }

@@ -150,6 +150,34 @@ test("a change of Appearance repaints the Answer under the bar and keeps the wor
   assert.equal(await page.locator("#ask-out details.words").getAttribute("open"), null, "words the reader closed stay closed");
 });
 
+// Intent: finding output-appearance-keeps-reading-state - the same Answer open under the bar and on Outputs keeps a reading state for each copy, so opening one leaves the other as it was.
+test("the two copies of an Answer keep their own reading state through a change of Appearance", async (t) => {
+  const s = await served(t);
+  const page = await open(s.url, { scheme: "dark" });
+  await ask(page, "show me how web works");
+  await page.locator("#ask-out details.words").waitFor();
+  await page.evaluate(() => (location.hash = "#outputs"));
+  await page.locator("#o-frame details.words").waitFor();
+  const bar = page.locator("#ask-out details.words"), outs = page.locator("#o-frame details.words");
+  const states = () => Promise.all([bar.getAttribute("open"), outs.getAttribute("open")]);
+  // The frame is replaced when the palette changes, so a read that lands on the old one is tried again.
+  const outBg = () => page.frameLocator("#o-frame iframe").locator("body").evaluate((b) => getComputedStyle(b).backgroundColor).catch(() => "");
+  const waitOutBg = async (want: string) => { for (let i = 0; i < 50 && (await outBg()) !== want; i++) await new Promise((ok) => setTimeout(ok, 100)); assert.equal(await outBg(), want); };
+  assert.deepEqual(await states(), [null, null]);
+  await bar.locator("summary").click();
+  await page.waitForFunction(() => document.querySelector("#ask-out details.words")?.open === true && Object.keys(S.out.open).some((k) => k.endsWith("#askframe")));
+  assert.deepEqual(await states(), ["", null], "opening the bar's words leaves the Outputs copy closed");
+  await page.emulateMedia({ colorScheme: "light" });
+  await waitOutBg("rgb(229, 229, 234)");
+  assert.deepEqual(await states(), ["", null], "a repaint keeps each copy as it was");
+  await outs.locator("summary").click();
+  await bar.locator("summary").click();
+  await page.waitForFunction(() => Object.entries(S.out.open).some(([k, v]) => k.endsWith("#askframe") && v === false) && Object.entries(S.out.open).some(([k, v]) => k.endsWith("#outframe") && v === true));
+  await page.emulateMedia({ colorScheme: "dark" });
+  await waitOutBg("rgb(28, 28, 30)");
+  assert.deepEqual(await states(), [null, ""], "the copies swapped states and a repaint keeps that");
+});
+
 // Intent: DESIGN.md - light mode and the narrow window pass the same accessibility audit on Outputs, with the buttons in view.
 test("Outputs passes the accessibility audit in light mode at 880 px", async (t) => {
   const s = await served(t);

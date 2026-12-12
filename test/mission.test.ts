@@ -1,20 +1,17 @@
-import { test, after, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db.ts";
-import { codexAgent, codexAnswerHome, fakeAgent } from "../src/agents.ts";
+import { codexAgent, fakeAgent } from "../src/agents.ts";
 import type { FleetOptions } from "../src/fleet.ts";import { startServe } from "../src/serve.ts";
 import { BIG_MISSION, progress, readPlan } from "../src/mission.ts";
 import { pageAndWords } from "../src/output.ts";
 import { plainText } from "../src/page.ts";
-import { fixtureRepo, fakeGithub } from "./helpers.ts";
+import { ownCodexHome, fixtureRepo, fakeGithub } from "./helpers.ts";
 
-// The Codex Answer home is a fixed folder under the temp directory, so this file works under a temp directory of its own and never touches the one a real Answer uses.
-const ownTmp = mkdtempSync(join(tmpdir(), "muster-test-"));
-process.env.TMPDIR = ownTmp;
-after(() => rmSync(ownTmp, { recursive: true, force: true }));
+const answerHome = ownCodexHome();
 
 // Intent: A132 - the planner's answer splits a goal; an answer that cannot be used is refused, not guessed at.
 test("readPlan keeps jobs that name a known project and refuses anything else", () => {
@@ -162,7 +159,7 @@ for (const [label, expected, spoil] of [
     const save = [process.env.MUSTER_CODEX_BIN, process.env.CODEX_HOME];
     process.env.MUSTER_CODEX_BIN = bin;
     process.env.CODEX_HOME = join(dir, "codex-home");
-    const mine = codexAnswerHome();
+    const mine = answerHome();
     t.after(() => {
       rmSync(mine, { recursive: true, force: true });
       for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -342,17 +339,21 @@ test("both follow-up actions carry exactly what the output route says is shown",
   const { store, call, until } = await serving(t);
   const label = "Ask leads to Plan";
   const page = `<style>rect{fill:red}</style><svg role='img' aria-label='${label}'><rect width='9' height='9'/></svg>`;
-  const run = store.createRoutedRun("fake", 3, "", ["a", "b", "c"].map((goal) => ({ goal, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [past, early, blank] = store.tasks(run);
+  const run = store.createRoutedRun("fake", 4, "", ["a", "b", "c", "d"].map((goal, i) => ({ goal, kind: (i === 3 ? "change" : "answer") as "answer" | "change", level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const [past, early, blank, change] = store.tasks(run);
+  // A Change whose report has a long middle: the follow-up must carry the same sections, marks and all, that the Outputs page shows.
+  const facts = JSON.stringify({ gate: { state: "passed", tail: "" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "none" }, report: { state: "ok", title: "feat: x", sides: true } });
+  store.update(change.id, { status: "done", finished_at: 5, facts, result: `Title: feat: x\n## Intent\nWHYMARK\n## What changed\n${"word ".repeat(4_000)}MIDMARK ${"word ".repeat(26_000)}\n## Before\nBEFOREMARK\n## After\nAFTERMARK\n## Verified\nCHECKSMARK\n## Risk\nlow\n## Not done\nnothing` });
   store.update(past.id, { status: "done", finished_at: 5, result: `${"Long answer. ".repeat(20_000)}${label}`, output: page });
   store.update(early.id, { status: "done", finished_at: 5, result: `${label}. ${"Long answer. ".repeat(20_000)}`, output: page });
   store.update(blank.id, { status: "done", finished_at: 5, result: "The written answer, on Muster's own page.", output: "<svg><rect class='x'/></svg>" });
-  let n = 3;
-  for (const [task, what] of [[past, "label past the cut"], [early, "already said"], [blank, "fallback page"]] as const) {
+  let n = 4;
+  for (const [task, what] of [[past, "label past the cut"], [early, "already said"], [blank, "fallback page"], [change, "long Change report"]] as const) {
     const shown = await call(`/api/output?id=${task.id}`);
     const carried = shown.carried as string;
-    assert.ok(carried.length > 0 && carried.length <= 50_002, `${what}: bounded and not empty`);
-    if (task !== blank) assert.ok(carried.includes(label), `${what}: the label is shown`);
+    assert.ok(carried.length > 0 && carried.length <= (task === change ? 52_002 : 50_002), `${what}: bounded and not empty`);
+    if (task === change) for (const m of ["WHYMARK", "MIDMARK", "BEFOREMARK", "AFTERMARK", "CHECKSMARK"]) assert.ok(carried.includes(m), `${what}: shows ${m}`);
+    else if (task !== blank) assert.ok(carried.includes(label), `${what}: the label is shown`);
     else assert.ok(carried.includes("The written answer, on Muster's own page.") && !carried.includes("rect"), "the fallback's own text, as the person reads it");
     if (task === early) assert.equal(carried.length, 50_000, "an answer that already says the page's words keeps the whole allowance, nothing reserved");
     for (const kind of ["answer", "change"] as const) {
@@ -364,7 +365,7 @@ test("both follow-up actions carry exactly what the output route says is shown",
       assert.ok(m, `${what}, ${kind}: reference has the request and the result`);
       assert.equal(m![1], carried, `${what}, ${kind}: carries exactly what the output shows, no more`);
       // What the window paints, worked out from the route's display fields: the words beside an agent page, or the text of Muster's own fallback page.
-      const painted = task === blank ? plainText(shown.html).slice(0, 50_000) : shown.words;
+      const painted = task === blank || task === change ? plainText(shown.html).slice(0, task === change ? 52_000 : 50_000) : shown.words;
       assert.equal(m![1], painted, `${what}, ${kind}: equals the displayed text`);
     }
   }

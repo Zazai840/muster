@@ -71,11 +71,10 @@ writeFileSync(${JSON.stringify(join(s.root, "pid.tmp"))}, String(process.pid)); 
     assert.equal(alive(pid), false, "the service is gone when the launcher exits");
     assert.deepEqual(s.left(), [], "the disposable folder is gone");
   } finally {
-    // The stand-in and the launcher are this test's own children: whatever a broken launcher left running is stopped here.
-    if (p && p.exitCode === null) p.kill("SIGKILL");
+    // The stand-in and the launcher are this test's own children: whatever a broken launcher left running is stopped here. Each stop is best effort (the process may have just exited) and the folder is removed regardless.
+    try { if (p && p.exitCode === null) p.kill("SIGKILL"); } catch { /* already gone */ }
     // Only a pid that is a whole number above 1 and still names this fixture's own program is signalled; a missing, partial or reused pid is left alone.
-    const left = standIn(s.root, service);
-    if (left) process.kill(left, "SIGKILL");
+    try { const left = standIn(s.root, service); if (left) process.kill(left, "SIGKILL"); } catch { /* exited between the check and the signal */ }
     s.done();
   }
 });
