@@ -53,12 +53,14 @@ export interface GateFact {
   cmd?: string;
   exit?: number | null;
   tail?: string;
+  /** Everything the gate printed, as far back as the run kept it; absent on a result saved before the log was kept. */
+  log?: string;
 }
 
 export async function runGate(cfg: Config, cwd: string, signal: AbortSignal, onPid: (pid: number) => void): Promise<GateFact> {
   if (!cfg.gate) return { state: "no gate" };
   const r = await runShell(cfg.gate, cwd, signal, onPid);
-  return { state: r.code === 0 ? "passed" : "failed", cmd: cfg.gate, exit: r.code, tail: r.out.trim().split("\n").slice(-15).join("\n") };
+  return { state: r.code === 0 ? "passed" : "failed", cmd: cfg.gate, exit: r.code, tail: r.out.trim().split("\n").slice(-15).join("\n"), log: r.out.trim() };
 }
 
 export interface HeldOutFact {

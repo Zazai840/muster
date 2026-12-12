@@ -74,6 +74,47 @@ const rows = () => {
 };
 const optionRows = () => rows();
 
+// The result's own changed files and gate log, read only; line notes stay in Code. One fetch per result, kept while the window is open.
+S.tab = {}; S.chg = {};
+const selId = () => Number((S.sel ?? "").slice(1));
+const TABS = [["description", "Description"], ["changes", "Changes"], ["log", "Gate log"]];
+async function loadChanges(id) {
+  S.chg[id] = { state: "loading" };
+  try {
+    const r = await fetch(`/api/diff?id=${id}`);
+    const d = await r.json();
+    S.offline = false;
+    S.chg[id] = r.ok ? { state: "ok", file: 0, ...d } : { state: "error", error: d.error };
+  } catch {
+    S.offline = true;
+    S.chg[id] = { state: "offline" };
+  }
+  render();
+}
+
+function changesHtml(id) {
+  const c = S.chg[id];
+  if (!c || c.state === "loading") return `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div><div class="skel-row"></div></div>`;
+  if (c.state !== "ok") return `<p class="err" role="alert">${esc(c.state === "offline" ? "You're offline. The changes show once you're back." : c.error)}</p>`;
+  if (!c.files.length) return `<p class="muted">No changes.</p>`;
+  return c.files.map((f, i) => {
+    const open = c.file === i;
+    const counts = `${f.add ? `<span class="add">+${f.add}</span>` : ""}${f.del ? `<span class="del"><span aria-hidden="true">−</span><span class="vh">minus </span>${f.del}</span>` : ""}`;
+    const lines = f.binary ? `<p class="muted">A binary file; nothing to read here.</p>`
+      : f.hunks.map((h) => `<div class="hunk">${h.map((l) => `<div class="dl ro ${l.t === "+" ? "p" : l.t === "-" ? "m" : ""}"><span class="sg" aria-hidden="true">${l.t === "+" ? "+" : l.t === "-" ? "−" : ""}</span><span class="vh">${l.t === "+" ? "Added line" : l.t === "-" ? "Removed line" : "Line"} ${l.n}: </span><span class="tx">${esc(l.s) || "&nbsp;"}</span></div>`).join("")}</div>`).join("");
+    return `<button class="glass file-head" data-chg-file="${i}" aria-expanded="${open}"><span class="titles grow">${esc(f.path)}</span>${counts}</button>${open ? `<div class="diff-inline">${lines}</div>` : ""}`;
+  }).join("") + (c.truncated ? `<p class="muted">The diff is long, so the end is cut.</p>` : "");
+}
+
+function logHtml(id) {
+  const c = S.chg[id];
+  if (!c || c.state === "loading") return `<div role="status" aria-label="Loading"><div class="skel-row"></div><div class="skel-row"></div></div>`;
+  if (c.state !== "ok") return `<p class="err" role="alert">${esc(c.state === "offline" ? "You're offline. The log shows once you're back." : c.error)}</p>`;
+  const g = c.gate;
+  const ran = `${g.cmd ? `<code>${esc(g.cmd)}</code> ` : ""}${g.state === "passed" ? "passed" : g.state === "failed" ? `failed${g.exit == null ? " (stopped)" : ` with exit ${g.exit}`}` : "did not run"}.`;
+  return `<p class="muted">The gate ${ran}</p>${g.log ? `<pre class="gatelog" tabindex="0" aria-label="Gate log">${esc(g.log)}</pre>` : `<p class="muted">The gate printed nothing.</p>`}`;
+}
+
 function bodyHtml(item) {
   const parts = item.body.split("\n\n");
   const out = [];
@@ -121,7 +162,11 @@ function renderInbox() {
     const noting = S.noting === cur.key;
     const note = noting ? `<div class="note"><label for="note">What should change?</label><textarea id="note" rows="3">${esc(S.note)}</textarea></div>` : "";
     const send = `<button class="glass" data-act="${noting ? "send-yes" : "send"}"${dis}>Send back<kbd>S</kbd></button>`;
-    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${bodyHtml(cur.item)}<p><a class="textlink" href="#code/${cur.item.id}">Open in Code</a> · <a class="textlink" href="#outputs/${cur.item.id}">Open the page</a></p>${note}
+    const tab = S.tab[cur.item.id] ?? "description";
+    if (tab !== "description" && !S.chg[cur.item.id]) loadChanges(cur.item.id);
+    const tabs = `<div class="tabs" role="group" aria-label="Result view">${TABS.map(([k, n]) => `<button class="glass chip" data-tab="${k}" aria-pressed="${tab === k}">${n}</button>`).join("")}</div>`;
+    const pane = tab === "changes" ? changesHtml(cur.item.id) : tab === "log" ? logHtml(cur.item.id) : bodyHtml(cur.item);
+    detail = `<h2 class="titles">${esc(cur.item.title)}</h2>${tabs}<div>${pane}</div><p><a class="textlink" href="#code/${cur.item.id}">Open in Code</a> · <a class="textlink" href="#outputs/${cur.item.id}">Open the page</a></p>${note}
       <div class="actions"><button class="glass main" data-act="approve"${dis}>Approve and merge<kbd>A</kbd></button>${send}${conf}</div>${err}`;
   }
   main.innerHTML = `<div class="head"><h1>Inbox</h1></div>${banner()}
@@ -1001,10 +1046,12 @@ function render() {
 }
 
 main.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj],[data-stop],[data-approve-m],[data-drop-m],[data-file],[data-line],[data-add],[data-cancel],[data-del],[data-send-notes]");
+  const t = e.target.closest("[data-key],[data-act],[data-filter],[data-add-sub],[data-remove],[data-proj],[data-stop],[data-approve-m],[data-drop-m],[data-file],[data-line],[data-add],[data-cancel],[data-del],[data-send-notes],[data-tab],[data-chg-file]");
   if (!t) return;
   const c = S.code;
-  if (t.dataset.file) { c.file = Number(t.dataset.file); c.open = null; render(); $(`[data-file="${c.file}"]`)?.focus(); }
+  if (t.dataset.tab) { S.tab[selId()] = t.dataset.tab; render(); $(`[data-tab="${t.dataset.tab}"]`)?.focus(); }
+  else if (t.dataset.chgFile !== undefined) { const x = S.chg[selId()]; const i = Number(t.dataset.chgFile); x.file = x.file === i ? -1 : i; render(); $(`[data-chg-file="${i}"]`)?.focus(); }
+  else if (t.dataset.file) { c.file = Number(t.dataset.file); c.open = null; render(); $(`[data-file="${c.file}"]`)?.focus(); }
   else if (t.dataset.line) { c.open = t.dataset.line; c.draft = c.notes[c.open] ?? ""; render(); $("#cnote")?.focus(); }
   else if (t.dataset.add !== undefined) { const v = c.draft.trim(); if (v) c.notes[t.dataset.add] = v; else delete c.notes[t.dataset.add]; c.open = null; render(); }
   else if (t.dataset.cancel !== undefined) { const k = c.open; c.open = null; render(); $(`[data-line="${CSS.escape(k)}"]`)?.focus(); }

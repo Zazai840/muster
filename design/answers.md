@@ -1215,3 +1215,10 @@ picked: A · Scrap cloud; keep Docker as an optional local space after the first
 said: "maybe scrap the idea for cloud agents" (MUST-41 captain words)
 where: card MUST-41 plan (cloud question)
 note: refines A4. Cloud sandboxes and cloud agents are out of scope; spaces stay local for the first release, and Docker may follow later as an optional local space.
+
+## A198 · changes and proof view · 2026-12-12
+asked: Where do changed files and the gate log sit in an Inbox result?
+shown: A · after the pull-request text in one scroll; B · three tabs, Description, Changes, Gate log; C · two buttons that slide a panel over the result
+picked: B · Three tabs on the result: Description, Changes, Gate log
+where: card changes-proof-layout
+note: reverses A113 and A126 (the Inbox shows no diff), as the approved free-tool plan asks; the result is still written like a pull request. The gate now keeps its whole output (to the 20,000 characters the run holds), so a result saved before this shows the last 15 lines. Builder's calls, not asked: the first changed file opens by default; the tab choice and fetched changes are kept per result while the window is open.

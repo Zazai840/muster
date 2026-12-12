@@ -343,6 +343,36 @@ test("a conflict fix the senior review rejects returns the result to the Inbox f
   await done();
 });
 
+// Intent: approved plan MUST-41 - each Inbox result has Description, Changes and Gate log tabs, read only, beside Approve and merge.
+test("a result's Changes and Gate log tabs show its files, diff and full gate output", async () => {
+  const { s, fx, done } = await served(2);
+  try {
+    const head = fx.git("rev-parse", "HEAD");
+    const page = await open(s.url);
+    await page.keyboard.press("j");
+    await page.getByRole("button", { name: "Changes", exact: true }).click();
+    await page.waitForSelector(".file-head");
+    assert.equal(await page.locator(".file-head").innerText().then((t) => t.replace(/\s+/g, " ")), "f1.txt +1");
+    assert.match(await page.locator(".diff-inline .dl.p").innerText(), /^\+\nAdded line 1:\n1$/, "the first file opens");
+    await page.locator(".file-head").click();
+    assert.equal(await page.locator(".dl.p").count(), 0, "a click closes it");
+    await page.locator(".file-head").click();
+    assert.equal(await page.locator(".diff-inline .dl.p").count(), 1);
+    assert.equal(await page.locator("textarea").count(), 0, "read only");
+    await shot(page, "inbox-changes-1280-dark");
+    await page.getByRole("button", { name: "Gate log", exact: true }).click();
+    assert.equal(await page.locator(".gatelog").innerText(), "# pass 5\n# fail 0");
+    await shot(page, "inbox-gate-log-1280-dark");
+    assert.deepEqual(await violations(page), []);
+    assert.equal(await page.getByRole("button", { name: /^Approve and merge/ }).count(), 1);
+    await page.getByRole("button", { name: "Description", exact: true }).click();
+    assert.match(await page.locator(".detail").innerText(), /Tests ran: 5 passed\./);
+    assert.equal(fx.git("rev-parse", "HEAD"), head);
+  } finally {
+    await done();
+  }
+});
+
 // Intent: brief - Code is reached from a result's Open in Code, shows its diff and files read only, takes notes on lines, and Send notes back goes through Send back; nothing merges, no editing (A29).
 test("Open in Code shows the diff read only; a note on a line goes back with Send notes back", async () => {
   const { s, fx, store, calls, done } = await scripted();

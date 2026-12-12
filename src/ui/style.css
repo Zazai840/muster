@@ -247,3 +247,12 @@ input[type="search"], .spaces-n input { background: var(--glass); color: var(--t
 .words { margin-top: var(--sm); color: var(--muted); }
 .words summary { cursor: pointer; }
 .textalt { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--sm) 0 0; }
+
+.tabs { display: flex; gap: var(--sm); margin: var(--md) 0; }
+.file-head { display: flex; align-items: center; gap: var(--sm); width: 100%; margin-top: var(--sm); text-align: left; }
+.diff-inline { margin: var(--sm) 0; }
+.dl.ro { cursor: default; }
+.dl.ro:hover { background: none; }
+.gatelog { margin: var(--md) 0 0; padding: var(--md); background: var(--panel-fill); border: 1px solid var(--panel-edge); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; font: inherit; }
+.tabs .chip[aria-pressed="true"] { border-color: var(--text); font-weight: 600; }
+.tabs + div { margin-bottom: var(--lg); }
