@@ -68,7 +68,7 @@ test("a result with no gate has no proof and stays out; a detail reads like a pu
   const { ready, flagged } = inbox(store, id);
   assert.equal(
     ready[0].body,
-    "## Why\nPeople asked for feature 1.\n\n## What changed\nAdds f1.txt.\n\n## After\nRan the gate.\n\nTests ran: 5 passed.",
+    "## Why\nPeople asked for feature 1.\n\n## What changed\nAdds f1.txt.\n\n## After\nThe report did not say how it is now.\n\n## Checks\nRan the gate.\n\nTests ran: 5 passed.",
   );
   assert.ok(flagged[0].body.startsWith("Flagged: the checks fail.\n\n## Why"));
   assert.ok(flagged[0].body.endsWith("Checks ran and failed."));

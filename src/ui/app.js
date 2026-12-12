@@ -6,7 +6,7 @@ const main = $("#main");
 
 const S = { open: new Set(), ask: {}, data: null, offline: false, sel: null, confirm: null, noting: null, note: "", errors: {}, filter: null, leaving: new Set(),
   pp: { sel: null, pick: {}, ver: "new", mode: "notes", screen: {}, compose: null, text: "", draft: {}, ask: null, errors: {} },
-  out: { sel: null, pages: {}, words: {}, asking: null, text: "", msg: null, errors: {}, last: {} },
+  out: { sel: null, pages: {}, words: {}, asking: null, text: "", msg: null, errors: {}, last: {}, sending: new Set() },
   sheet: false, repos: null, repoErr: null, q: "", pick: new Set(), spacesN: 3, proj: null, closing: null };
 const SUBS = ["Claude", "Codex", "Gemini"];
 const KIND = { answer: "Answer", change: "Change", propose: "Propose" };
@@ -419,19 +419,19 @@ function sanitize(html) {
   }
   return t.innerHTML;
 }
-// Sanitizing walks the whole page, so a prepared page is kept with its job and reused while that job's page is unchanged; a job no longer listed is dropped.
+// Cleaning and escaping a page walks all of it, so the finished frame markup is kept once per job and reused while that job's page is the same string; jobs no longer listed are dropped.
 const docs = new Map();
-const frameDoc = (id, html) => {
+const frameMarkup = (id, page) => {
   const kept = docs.get(id);
-  if (kept && kept.html === html) return kept.doc;
-  const doc = frameDocOf(html);
-  docs.set(id, { html, doc });
+  if (kept && kept.page === page) return kept.markup;
+  const markup = esc(frameDocOf(page));
+  docs.set(id, { page, markup });
   const live = new Set((S.data?.outputs ?? []).map((o) => o.id));
   for (const k of docs.keys()) if (!live.has(k) && k !== id) docs.delete(k);
-  return doc;
+  return markup;
 };
 const frameDocOf = (html) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${FRAME_CSS}</style>${sanitize(html)}`;
-const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${esc(frameDoc(id, page))}"></iframe>`;
+const frameFor = (id, title, page, cls = "outframe") => `<iframe class="${cls}" sandbox="" referrerpolicy="no-referrer" title="Output page: ${esc(title)}" srcdoc="${frameMarkup(id, page)}"></iframe>`;
 
 // A page is cached with the state and note it was fetched under: Muster's own fallback page names how the job ended, so a change of state fetches it again.
 const pageKey = (id) => { const x = S.data.outputs.find((o) => o.id === id); return x ? `${id}|${x.state}|${x.note ?? ""}` : String(id); };
@@ -475,6 +475,7 @@ function renderOutputs() {
       <section class="detail outview panel" aria-label="Output"><div id="o-head"></div><div id="o-frame" class="outslot"></div><div id="o-foot"></div></section></div>`;
   }
   const dis = S.offline ? " disabled" : "";
+  const busy = o.sending.has(cur.id) ? " disabled" : "";
   patch("o-banner", banner());
   patch("o-list", list.map((x) => `<li role="option" class="row" data-okey="${x.id}" aria-selected="${x.id === o.sel}" tabindex="${x.id === o.sel ? 0 : -1}">${x.seen ? "" : '<span class="vh">New: </span><span class="dot" aria-hidden="true"></span>'}<span class="ptitle">${esc(x.title)}</span><span class="muted">${KIND[x.kind]}</span></li>`).join(""));
   const meta = [KIND[cur.kind], cur.project, STATE[cur.state] === "Done" ? null : STATE[cur.state], when(cur.at), cur.cost !== null ? money(cur.cost) : null].filter(Boolean).map(esc).join(" · ");
@@ -489,7 +490,7 @@ function renderOutputs() {
   const err = o.errors[cur.id] ? `<p class="err" role="alert">${esc(o.errors[cur.id])}</p>` : "";
   const msg = o.msg ? `<p class="muted" role="status">${esc(o.msg)}</p>` : "";
   // The foot holds the follow-up box; it is rebuilt only when its words change, never while the person types.
-  patch("o-foot", `${follow}${msg}<div class="actions"><button class="glass main" data-oact="seen"${dis}>Got it</button><button class="glass" data-oact="${asking ? "follow-yes" : "follow"}"${dis}>Ask a follow-up</button>${cur.kind === "answer" && cur.state === "done" ? `<button class="glass" data-oact="doc"${dis}>Save as a doc</button>` : ""}${cur.proposal ? `<button class="glass" data-oact="options"${dis}>Open the options</button>` : ""}</div>${err}`);
+  patch("o-foot", `${follow}${msg}<div class="actions"><button class="glass main" data-oact="seen"${dis}>Got it</button><button class="glass" data-oact="${asking ? "follow-yes" : "follow"}"${dis}${busy}>Ask a follow-up</button>${cur.kind === "answer" && cur.state === "done" ? `<button class="glass" data-oact="doc"${dis}${busy}>Save as a doc</button>` : ""}${cur.proposal ? `<button class="glass" data-oact="options"${dis}>Open the options</button>` : ""}</div>${err}`);
 }
 
 function pickOutput(id) {
@@ -506,6 +507,7 @@ function pickOutput(id) {
 async function outputAct(act) {
   const o = S.out;
   const id = o.sel;
+  if (o.sending.has(id)) return;
   o.msg = null;
   delete o.errors[id];
   if (act === "options") { const p = S.data.outputs.find((x) => x.id === id)?.proposal; if (p) { S.pp.sel = p; location.hash = "#proposals"; } return; }
@@ -521,7 +523,11 @@ async function outputAct(act) {
     if (next && r?.ok) o.sel = next.id;
     if (location.hash.startsWith("#outputs/")) location.hash = "#outputs";
   } else {
-    r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: act === "doc" ? "" : o.text });
+    // One press starts one job: both actions stay disabled, with their feedback beside this output, until the answer comes back.
+    o.sending.add(id);
+    o.msg = "Sending...";
+    render();
+    try { r = await post("/api/outputs/follow-up", { id, kind: act === "doc" ? "change" : "answer", text: act === "doc" ? "" : o.text }); } finally { o.sending.delete(id); o.msg = null; }
     if (r?.ok) { o.asking = null; o.text = ""; o.msg = act === "doc" ? "Saving it as a doc. The result will reach the Inbox." : "Asked. The answer will appear here."; }
   }
   if (r?.error) o.errors[id] = r.error;

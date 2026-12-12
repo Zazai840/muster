@@ -38,6 +38,8 @@ const has = (attrs: string, name: string) => new RegExp(`(?:^|\\s)${name}\\s*=\\
 
 /** Whether a shape has size: a rect needs width and height, a circle a radius, a path its data. */
 function sized(tag: string, attrs: string): boolean {
+  // Geometry may come from the page's own stylesheet (a class, or a style attribute); whether it applies is the browser's to say, so such a shape counts.
+  if (has(attrs, "class") || has(attrs, "style")) return true;
   if (tag === "rect") return (num(attrs, "width") ?? 0) > 0 && (num(attrs, "height") ?? 0) > 0;
   if (tag === "circle") return (num(attrs, "r") ?? 0) > 0;
   if (tag === "ellipse") return (num(attrs, "rx") ?? 0) > 0 && (num(attrs, "ry") ?? 0) > 0;
@@ -46,48 +48,23 @@ function sized(tag: string, attrs: string): boolean {
   return true;
 }
 
-/** Selectors a page's own stylesheet hides outright (display none, visibility hidden, opacity 0): simple class, id and tag selectors only. */
-function hiddenBySheet(html: string): { classes: Set<string>; ids: Set<string>; tags: Set<string> } {
-  const hid = { classes: new Set<string>(), ids: new Set<string>(), tags: new Set<string>() };
-  for (const sheet of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
-    // One left-to-right pass over braces: an unclosed rule ends the sheet instead of being rescanned.
-    const css = sheet[1];
-    let i = 0;
-    while (i < css.length) {
-      const open = css.indexOf("{", i);
-      if (open < 0) break;
-      const close = css.indexOf("}", open);
-      if (close < 0) break;
-      const selectors = css.slice(i, open).replace(/^[^{}]*\}/, "");
-      if (HIDDEN.test(css.slice(open + 1, close)))
-        for (const sel of selectors.split(",").map((x) => x.trim())) {
-          const m = /^(\.|#)?([\w-]+)$/.exec(sel);
-          if (m) (m[1] === "." ? hid.classes : m[1] === "#" ? hid.ids : hid.tags).add(m[2].toLowerCase());
-        }
-      i = close + 1;
-    }
-  }
-  return hid;
-}
-
 /**
  * One pass over a fragment, skipping what the window removes and what is hidden (by attribute, inline style or the page's own simple selectors).
  * With `labels`, figure titles, descriptions and labels (aria-label, alt, title, either quote) are read too: that is the page's meaning for a reader.
  * Without, only what is drawn is counted. Work is linear: ancestor facts are counters, and input past `WALK_CAP` is not read.
  */
-function walk(html: string, labels: boolean, useSheet = true): { text: string; shapes: number } {
+function walk(html: string, labels: boolean): { text: string; shapes: number } {
   html = html.slice(0, WALK_CAP);
   const out = { text: "", shapes: 0 };
   const stack: { tag: string; off: boolean; defs: boolean; svg: boolean }[] = [];
   let offN = 0, defsN = 0, svgN = 0;
-  const sheet = useSheet && /<style\b/i.test(html) ? hiddenBySheet(html) : null;
   const ids = new Set<string>(), uses: string[] = [];
   const gone = new RegExp(`^(?:${GONE}|canvas${labels ? "" : `|${UNDRAWN}`})$`);
   const isDefs = new RegExp(`^(?:${DEFS})$`);
   const open = new Map<string, number>();
   const pop = () => { const e = stack.pop()!; open.set(e.tag, open.get(e.tag)! - 1); offN -= +e.off; defsN -= +e.defs; svgN -= +e.svg; };
   let at = 0;
-  for (const m of html.matchAll(/<!--[\s\S]*?-->|<(\/?)([a-z][\w:-]*)([^>]*)>/gi)) {
+  for (const m of html.matchAll(/<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)([^<>]*)>/gi)) {
     if (!offN) out.text += html.slice(at, m.index);
     at = m.index + m[0].length;
     if (m[0].startsWith("<!--")) continue;
@@ -99,10 +76,9 @@ function walk(html: string, labels: boolean, useSheet = true): { text: string; s
       if (labels && !offN && (BLOCK_END.has(tag) || tag === "title" || tag === "desc")) out.text += "\n\n";
       continue;
     }
-    const cls = /\bclass\s*=\s*["']([^"']*)/i.exec(attrs)?.[1].toLowerCase().split(/\s+/) ?? [];
     const id = /\bid\s*=\s*["']([^"']*)/i.exec(attrs)?.[1].toLowerCase();
     if (id && !offN) ids.add(id);
-    const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0)) || !!(sheet && (sheet.tags.has(tag) || cls.some((c) => sheet.classes.has(c)) || (id && sheet.ids.has(id))));
+    const hidden = gone.test(tag) || HIDDEN.test(attrs) || (tag === "svg" && (num(attrs, "width") === 0 || num(attrs, "height") === 0));
     if (!offN && !hidden) {
       if (labels) out.text += ` ${[...attrs.matchAll(ATTR)].map((x) => x[1] ?? x[2]).join(" ")} `;
       const drawable = !defsN && !isDefs.test(tag);
@@ -126,9 +102,9 @@ function walk(html: string, labels: boolean, useSheet = true): { text: string; s
   return out;
 }
 
-/** The words of an HTML fragment as a reader gets them for a follow-up or a document: hidden and removed content is left out, figure meaning is kept. */
+/** The words of an HTML fragment as a reader gets them for a follow-up or a document: content hidden or removed by an attribute is left out and figure meaning is kept; a stylesheet's hiding is not judged here, so every word a page may show stays. */
 export function plainText(html: string): string {
-  return decode(walk(html, true).text.replace(/<[^>]*>/g, " "))
+  return decode(walk(html, true).text.replace(/<[^<>]*>/g, " "))
     .replace(/[ \t\r\f\v]+/g, " ")
     .replace(/ ?\n ?/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -140,9 +116,9 @@ export function plainText(html: string): string {
  * Anything it cannot know (a stylesheet may still hide words) is why the window always keeps the answer's words readable beside the frame.
  */
 export function drawsSomething(html: string): boolean {
-  // Not the page's own stylesheet: whether a rule wins the cascade is the browser's to say, so a page is never dropped on that guess.
-  const r = walk(html, false, false);
-  return r.shapes > 0 || decode(r.text.replace(/<[^>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
+  // Never the page's own stylesheet: whether a rule wins the cascade is the browser's to say, so a page is never dropped on that guess.
+  const r = walk(html, false);
+  return r.shapes > 0 || decode(r.text.replace(/<[^<>]*>/g, " ")).replace(/[\s​-‏⁠﻿]/g, "") !== "";
 }
 
 /** Splits an agent's message into its words and its page. A block that is too big or draws nothing is not a page: its words stay in the text. */

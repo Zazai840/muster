@@ -61,9 +61,10 @@ function itemFor(t: Task): Item | null {
   const r = t.result ?? "";
   const parts: string[] = [];
   if (flag) parts.push(flag);
-  // A report from before After was asked for has none: its Verified stands under After, as it always did; with an After, Verified is the checks apart.
-  const hasAfter = section(r, "After") !== "";
-  const heads = [["Why", section(r, "Intent") || t.goal], ["What changed", section(r, "What changed")], ["Before", section(r, "Before")], ["After", hasAfter ? section(r, "After") : section(r, "Verified")], ["Checks", hasAfter ? section(r, "Verified") : ""]] as const;
+  // A report saved before Before and After were asked for (`sides` unset) keeps its Verified under After, as it always did. A newer one has its own After,
+  // or says it gave none, and its Verified is the checks apart.
+  const legacy = f.report.sides === undefined;
+  const heads = [["Why", section(r, "Intent") || t.goal], ["What changed", section(r, "What changed")], ["Before", section(r, "Before")], ["After", legacy ? section(r, "Verified") : section(r, "After") || "The report did not say how it is now."], ["Checks", legacy ? "" : section(r, "Verified")]] as const;
   for (const [head, text] of heads) parts.push(`## ${head}\n${text}`.trimEnd());
   parts.push(proof);
   const body = parts.filter((p) => !/^## [^\n]+$/.test(p)).join("\n\n");

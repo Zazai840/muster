@@ -356,7 +356,7 @@ export class Store {
     const goal = `${from.goal}\n\nThe person sent this back with this note: ${note}`;
     const r = this.db
       .prepare("INSERT INTO tasks (run_id, goal, level, project, base, route, session, parent, origin) VALUES (?,?,?,?,?,?,?,?,?)")
-      .run(from.run_id, goal, from.level, from.project, base, from.route, from.session, from.id, from.origin);
+      .run(from.run_id, goal, from.level, from.project, base, from.route, from.session, from.id, from.origin ?? from.goal);
     return Number(r.lastInsertRowid);
   }
 

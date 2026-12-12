@@ -108,8 +108,8 @@ export function pageAndWords(t: Task): { html: string; words: string } | null {
   if (!state) return null;
   if (t.output && drawsSomething(t.output)) {
     const said = t.result?.trim() ?? "", drawn = plainText(t.output);
-    // A page can draw yet say nothing a reader could use (a bare diagram, or one a stylesheet blanks): Muster's own summary of the job is the words then.
-    const words = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n") || plainText(fallbackPage(t, state));
+    // The words are the agent's own (written answer, then every word the page carries, shown or not). A bare drawing says so instead of being given words it did not write.
+    const words = [said, drawn && !said.includes(drawn) ? drawn : ""].filter(Boolean).join("\n\n") || "The agent sent no explanation with this drawing.";
     return { html: t.output, words: words.slice(0, WORDS_CAP) };
   }
   return { html: fallbackPage(t, state), words: "" };

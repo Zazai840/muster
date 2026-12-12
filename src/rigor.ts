@@ -64,6 +64,8 @@ export interface Report {
   /** Conventional commit title, when the agent gave one. */
   title?: string;
   missing?: string[];
+  /** Whether the report has a Before or an After heading. Set on every report read since they were asked for; reports saved earlier lack it. */
+  sides?: boolean;
 }
 
 const TITLE_BODY = "(?:feat|fix|chore|test|refactor|docs|perf)(?:\\([^)\\n]+\\))?!?: \\S.*";
@@ -77,8 +79,9 @@ export function parseReport(summary: string): Report {
   const missing = REPORT_HEADINGS.filter(
     (h) => !new RegExp(`^\\s*(?:#{1,6}\\s*|\\*\\*|__)?${h}(?:\\*\\*|__)?\\s*:?\\s*$`, "im").test(summary),
   );
-  if (missing.length === REPORT_HEADINGS.length) return { state: "no report", title };
-  return { state: missing.length ? "incomplete" : "ok", title, missing };
+  const sides = ["Before", "After"].some((h) => new RegExp(`^\\s*(?:#{1,6}\\s*|\\*\\*|__)?${h}(?:\\*\\*|__)?\\s*:?\\s*$`, "im").test(summary));
+  if (missing.length === REPORT_HEADINGS.length) return { state: "no report", title, sides };
+  return { state: missing.length ? "incomplete" : "ok", title, missing, sides };
 }
 
 /** A path that holds tests: a test directory, `*.test.*`, `*.spec.*` or `*_test.*`. */

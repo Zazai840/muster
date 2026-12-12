@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
@@ -295,17 +296,26 @@ const codexRun = (ctx: AgentCtx, env?: NodeJS.ProcessEnv) =>
   }, env);
 
 
+/** Where Codex looks for configuration, profiles, hooks, servers and instructions: none may be in the Answer home. */
+const CODEX_CONFIG = ["config.toml", "config.json", "config.yaml", "config.yml", "managed_config.toml", "requirements.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md", "prompts", "skills", "rules", "mcp"];
+
 /**
  * An Answer runs with a scratch Codex home holding only a link to the sign-in, so no configured server, profile or hook is there to reach outside the read-only sandbox.
- * The link, not a copy: no password-equivalent file is written, and a refreshed token lands in the real file. Every Answer shares this one home, so Codex's own lock
- * on a refresh (kept under its home) covers Answers together; it does not cover the person's own Codex session, which uses another home.
+ * The link, not a copy: no password-equivalent file is written, and a refreshed token lands in the real file. The home is private to this account and to this sign-in
+ * file, shared by its Answers so Codex's own refresh lock (kept under its home) covers them together; it does not cover the person's own Codex session, which uses another home.
+ * A home that is not ours, is open to others, or holds configuration is refused rather than used.
  */
-export const codexAnswerHome = () => join(tmpdir(), `muster-codex-answer-${process.getuid?.() ?? "u"}`);
+export const codexAnswerHome = (auth = codexAuthFile()) => join(tmpdir(), `muster-codex-answer-${process.getuid?.() ?? "u"}-${createHash("sha256").update(auth).digest("hex").slice(0, 12)}`);
+const codexAuthFile = () => join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
 export const codexAgent: Agent = async (ctx) => {
   if (ctx.role !== "answer") return codexRun(ctx);
-  const home = codexAnswerHome();
+  const auth = codexAuthFile();
+  const home = codexAnswerHome(auth);
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const auth = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
+  const st = lstatSync(home);
+  if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) throw new AgentError("The folder Muster keeps for Codex Answers is not private to this account, so Codex does not run Answer jobs here.");
+  const extra = readdirSync(home).find((n) => CODEX_CONFIG.includes(n));
+  if (extra) throw new AgentError(`The folder Muster keeps for Codex Answers holds ${extra}, which could widen what an Answer may do, so Codex does not run Answer jobs here.`);
   const link = join(home, "auth.json");
   let current: string | null = null;
   try { current = readlinkSync(link); } catch {}

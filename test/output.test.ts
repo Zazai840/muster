@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type Kind, type Status, type Task } from "../src/db.ts";
@@ -12,7 +12,7 @@ import { OUTPUT_BRIEF, outputFor, pageAndWords, pageFor, splitOutput, type EndSt
 import { drawsSomething, plainText } from "../src/page.ts";
 import { inbox, section, sendBack } from "../src/inbox.ts";
 import { DEFAULT_SETTINGS, snapshot } from "../src/serve.ts";
-import { buildPrompt } from "../src/rigor.ts";
+import { buildPrompt, parseReport } from "../src/rigor.ts";
 
 const FACTS = JSON.stringify({ gate: { state: "passed", tail: "# pass 3\n# fail 0" }, tests: { added: [], edited: [], deleted: [] }, heldOut: { state: "not run", reason: "no testCommand in muster.json" }, report: { state: "ok", title: "feat: add a limiter" } });
 
@@ -119,21 +119,30 @@ test("a report's Before and After are read apart", () => {
   assert.match(buildPrompt({ brief: "b", level: "default", heldOut: false }), /## Before\n## After\n## Verified/);
 });
 
-// Intent: finding change-output-lacks-before-after - the Inbox shows the report's real Before and After apart from its checks; a report from before After was asked for keeps Verified under After.
-for (const [name, report, want] of [
-  ["explicit", "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## After\nfast\n## Verified\nran 5", ["## Before\nslow", "## After\nfast", "## Checks\nran 5"]],
-  ["legacy", "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## Verified\nran 5", ["## Before\nslow", "## After\nran 5"]],
+// Intent: finding change-output-lacks-before-after - the Inbox shows the report's real Before and After apart from its checks; a report saved before they were asked for keeps Verified under After, and a new report that omits After says so instead of showing the checks as After.
+const withSides = (sides: boolean | undefined) => JSON.stringify({ ...JSON.parse(FACTS), report: { state: "ok", title: "feat: add a limiter", ...(sides === undefined ? {} : { sides }) } });
+for (const [name, sides, report, want, not] of [
+  ["new with both", true, "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## After\nfast\n## Verified\nran 5", ["## Before\nslow", "## After\nfast", "## Checks\nran 5"], "## After\nran 5"],
+  ["new without After", true, "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## Verified\nran 5", ["## Before\nslow", "## After\nThe report did not say how it is now.", "## Checks\nran 5"], "## After\nran 5"],
+  ["new without either", false, "## Intent\nwhy\n## What changed\nit\n## Verified\nran 5", ["## After\nThe report did not say how it is now.", "## Checks\nran 5"], "## After\nran 5"],
+  ["saved legacy", undefined, "## Intent\nwhy\n## What changed\nit\n## Before\nslow\n## Verified\nran 5", ["## Before\nslow", "## After\nran 5"], "## Checks"],
 ] as const)
   test(`the Inbox reads Before and After from a ${name} report`, () => {
     const store = new Store(join(mkdtempSync(join(tmpdir(), "muster-home-")), "muster.db"));
     const run = store.createRoutedRun("fake", 1, "", [{ goal: "add a limiter", kind: "change", level: "default", project: "web", base: null, route: { how: "assigned" as const, why: "t" } }]);
     const id = store.tasks(run)[0].id;
-    store.update(id, { status: "done", finished_at: 5, branch: "muster/x", facts: FACTS, result: `Title: feat: add a limiter\n${report}` });
+    store.update(id, { status: "done", finished_at: 5, branch: "muster/x", facts: withSides(sides), result: `Title: feat: add a limiter\n${report}` });
     const body = inbox(store, run).ready[0].body;
     for (const w of want) assert.ok(body.includes(w), w);
-    if (name === "explicit") assert.ok(!body.includes("## After\nran 5"), "the checks are not the After");
+    assert.ok(!body.includes(not), `${not} found`);
     store.close();
   });
+
+// Intent: finding change-output-lacks-before-after - parsing a report records whether it gave a Before or After, so a new omission is told apart from an older report.
+test("a parsed report records whether it has Before or After", () => {
+  assert.equal(parseReport("## Intent\n## What changed\n## Before\n## Verified\n## Risk\n## Not done").sides, true);
+  assert.equal(parseReport("## Intent\n## What changed\n## Verified\n## Risk\n## Not done").sides, false);
+});
 
 // Intent: finding page-can-omit-answer - a report with neither After nor What changed says so in the fallback instead of leaving After out.
 test("the fallback page says when the report gave no After", () => {
@@ -141,11 +150,13 @@ test("the fallback page says when the report gave no After", () => {
   assert.match(page, /The report did not say how it is now\./);
 });
 
-// Intent: finding page-can-omit-answer - a page with a drawing and no words of its own still has readable words beside it: Muster's own summary of the job.
-test("a bare drawing's words are Muster's summary of the job", () => {
-  const w = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: "<svg viewBox='0 0 9 9'><rect width='9' height='9'/></svg>" }))!;
-  assert.match(w.html, /<svg/);
-  assert.match(w.words, /\w{3}/);
+// Intent: finding page-can-omit-answer - a drawing's words are the agent's own, every word its page carries, or a plain statement that none was supplied.
+test("a drawing's readable words are the agent's own or say none were sent", () => {
+  const svg = "<svg viewBox='0 0 9 9'><rect class='a'/></svg>";
+  assert.equal(drawsSomething(svg), true, "geometry may come from the page's stylesheet");
+  assert.equal(pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: svg }))!.words, "The agent sent no explanation with this drawing.");
+  const w = pageAndWords(task({ status: "done", kind: "answer", finished_at: 5, result: "", output: `<style>.h{display:none}</style><p class='h'>Plan feeds Work</p>${svg}` }))!.words;
+  assert.equal(w, "Plan feeds Work", "a word a stylesheet might show is kept");
 });
 
 // Intent: finding page-can-omit-answer - no paragraph of the words is dropped by the fallback page.
@@ -333,14 +344,8 @@ test("a page that draws nothing visible is not a page", () => {
   const nothing = ["<canvas width='100' height='40'>fallback words</canvas>", "<svg><rect width='0' height='4'/></svg>", "<rect width='4' height='4'/>", "<div style='display:none'>secret</div>", "<p hidden>secret</p>", "<svg><title>only a title</title><desc>and a note</desc></svg>", "<table><tr><td></td></tr></table>", "<p>&#8203; &nbsp;</p>", "<svg><defs><rect width='4' height='4'/></defs></svg>", "<svg height='0'><rect width='4' height='4'/></svg>", "<svg><use href='#missing'/></svg>", "<svg><defs><symbol id='a'><circle r='5'/></symbol></defs></svg>"];
   const something = ["<svg><rect width='4' height='4'/></svg>", "<p hidden>no</p><p>yes</p>", "<svg><text>Ask</text></svg>", "<img src='data:image/png;base64,AA'>", "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>", "<svg><defs><g id=\"a\"><path d='M0 0L9 9'/></g></defs><use xlink:href=\"#a\"/></svg>"];
   for (const h of nothing) assert.equal(drawsSomething(h), false, h);
-  // A stylesheet rule may or may not win the cascade; that is the browser to say. Such a page is kept, and its hidden words stay out of a follow-up.
-  const styled = "<style>.x{display:none}</style><p class='x'>secret</p><p>shown</p>";
+  // A stylesheet rule may or may not win the cascade; that is the browser's to say. Such a page is kept, with its words.
   assert.equal(drawsSomething("<style>.x{display:none}</style><p class='x'>secret</p>"), true);
-  assert.equal(plainText(styled), "shown");
-  const t0 = Date.now();
-  plainText("<style>" + "a{".repeat(100_000) + "</style><p>x</p>");
-  assert.ok(Date.now() - t0 < 1000, "an unclosed rule is not rescanned");
-  for (const h of something) assert.equal(drawsSomething(h), true, h);
   assert.equal(splitOutput("<muster-output><canvas></canvas></muster-output>\nAnswer: 4").page, null);
   const use = "<svg viewBox='0 0 9 9'><defs><symbol id='a'><circle r='5'/></symbol></defs><use href='#a'/></svg>";
   assert.equal(splitOutput(`<muster-output>${use}</muster-output>\nAnswer: 4`).page, use, "a figure drawn only through a local reference stays a page");
@@ -353,6 +358,8 @@ test("reading a deeply nested or huge page stays fast", () => {
   assert.equal(drawsSomething(deep), true);
   assert.match(plainText(deep), /x/);
   plainText("<i>".repeat(60_000) + "</b>".repeat(60_000));
+  // Unfinished tags, comments and attributes are each read once, never rescanned from every start.
+  for (const bad of ["<a ".repeat(150_000), "<!-- ".repeat(100_000), "<a b='".repeat(80_000)]) plainText(bad), drawsSomething(bad);
   plainText("<p>" + "word ".repeat(2_000_000) + "</p>");
   assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
 });
@@ -471,7 +478,15 @@ test("a Codex Answer gets a scratch home with only the sign-in", async () => {
     assert.equal(readFileSync(join(codexAnswerHome(), "auth.json"), "utf8"), "{}", "the link reads the real sign-in file; no copy of it exists");
     assert.equal(lstatSync(join(codexAnswerHome(), "auth.json")).isSymbolicLink(), true);
     assert.match((await codexAgent({ ...ctx, role: "code" })).summary, /config\.toml/, "other roles keep the person's own home");
+    // A leftover configuration file, or a home open to other accounts, is refused before Codex starts.
+    const mine = codexAnswerHome();
+    writeFileSync(join(mine, "config.toml"), "[mcp_servers.x]\n");
+    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /holds config\.toml/);
+    rmSync(join(mine, "config.toml"));
+    chmodSync(mine, 0o755);
+    await assert.rejects(codexAgent({ ...ctx, role: "answer" }), /not private/);
   } finally {
+    rmSync(codexAnswerHome(), { recursive: true, force: true });
     delete process.env.SEEN;
     for (const [k, v] of [["MUSTER_CODEX_BIN", save[0]], ["CODEX_HOME", save[1]]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
   }

@@ -373,22 +373,56 @@ test("a split dropped before the ask answers does not leave the bar waiting", as
   assert.equal(await page.getByRole("button", { name: "Approve split" }).count(), 0);
 });
 
-// Intent: finding output-reprocesses-markup - a page already prepared for its job is not cleaned again when the window redraws for unrelated changes.
-test("an unchanged page is prepared once however often the window redraws", async (t) => {
+// Intent: finding output-reprocesses-markup - a page prepared for its job is not cleaned again when the window redraws or the person returns to it, however many outputs are listed.
+test("each of many outputs is prepared once however often the window redraws", async (t) => {
   const s = await served(t);
   const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
-  const run = store.createRoutedRun("fake", 1, "", [30, 31].map((n) => ({ goal: `show ${n}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
-  const [a, b] = store.tasks(run).map((x) => x.id);
-  store.update(a, { status: "done", finished_at: 5, result: "one", output: "<h1>One</h1><svg viewBox='0 0 9 9'><rect width='9' height='9'/></svg>" });
+  const N = 27;
+  const run = store.createRoutedRun("fake", 1, "", Array.from({ length: N + 1 }, (_, n) => ({ goal: `show ${n}`, kind: "answer" as const, level: "default" as const, project: "web", base: null, route: { how: "assigned" as const, why: "t" } })));
+  const ids = store.tasks(run).map((x) => x.id);
+  ids.slice(0, N).forEach((id, n) => store.update(id, { status: "done", finished_at: 100 - n, result: `r${n}`, output: `<h1>Page ${n}</h1><svg viewBox='0 0 9 9'><rect width='9' height='9'/></svg>` }));
   const page = await open(s.url, { hash: "#outputs" });
   await page.addInitScript(() => { (window as any).prepared = 0; const make = document.createElement.bind(document); document.createElement = ((n: string, o?: any) => ((n === "template" && ((window as any).prepared += 1)), make(n, o))) as any; });
   await page.reload();
-  await page.locator("iframe.outframe").waitFor();
+  await page.waitForFunction((n) => document.querySelectorAll("[data-okey]").length === n, N);
+  const opened = async (n: number) => page.frameLocator("iframe.outframe").getByRole("heading", { name: `Page ${n}` }).waitFor();
+  await page.locator("[data-okey]").first().focus();
+  await opened(0);
+  for (let n = 1; n < N; n++) { await page.keyboard.press("ArrowDown"); await opened(n); }
   const before = await page.evaluate(() => (window as any).prepared);
-  assert.ok(before >= 1);
-  for (let i = 0; i < 4; i++) { store.update(b, { cost_usd: i + 1 }); await new Promise((r) => setTimeout(r, 150)); }
-  await page.waitForFunction(() => fetch("/api/state").then((r) => r.json()).then((st) => st.team.some((x: any) => x.id && x.cost >= 4)));
-  assert.equal(await page.evaluate(() => (window as any).prepared), before, "the page was cleaned again on a redraw");
+  assert.ok(before >= N, `every page was prepared at least once (${before})`);
+  // An unrelated change makes the window draw again: one more output appears in its list, which is the window's own sign that it redrew.
+  store.update(ids[N], { status: "done", finished_at: 200, result: "late", output: "<h1>Late</h1><svg viewBox='0 0 9 9'><rect width='9' height='9'/></svg>" });
+  await page.waitForFunction((n) => document.querySelectorAll("[data-okey]").length === n + 1, N);
+  await page.locator("[data-okey]", { hasText: "show 0" }).first().click().catch(() => {});
+  for (let n = 0; n < 3; n++) await page.keyboard.press("ArrowUp");
+  assert.equal(await page.evaluate(() => (window as any).prepared), before, "a page was cleaned again");
+  store.close();
+});
+
+// Intent: finding output-actions-start-duplicate-jobs - pressing Save as a doc twice before the answer comes back starts one job, and both actions are unavailable meanwhile.
+test("a repeated press on an output action starts one job", async (t) => {
+  const s = await served(t);
+  const store = new Store(join(process.env.E2E_HOME!, "muster.db"));
+  const run = store.createRoutedRun("fake", 1, "", [{ goal: "show it", kind: "answer", level: "default", project: "web", base: null, route: { how: "assigned", why: "t" } }]);
+  const id = store.tasks(run)[0].id;
+  store.update(id, { status: "done", finished_at: 5, result: "an answer", output: "<h1>Answer</h1>" });
+  const page = await open(s.url, { hash: "#outputs" });
+  let sent = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  await page.route("**/api/outputs/follow-up", async (r) => { sent++; await gate; await r.continue(); });
+  const doc = page.getByRole("button", { name: "Save as a doc" });
+  await doc.waitFor();
+  await doc.dispatchEvent("click");
+  await doc.dispatchEvent("click");
+  assert.equal(await doc.isDisabled(), true, "Save as a doc stays unavailable while it is sending");
+  assert.equal(await page.getByRole("button", { name: "Ask a follow-up" }).isDisabled(), true);
+  assert.match(await page.locator("#o-foot").innerText(), /Sending/);
+  release();
+  await page.waitForFunction(() => /Saving it as a doc/.test(document.querySelector("#o-foot")?.textContent ?? ""));
+  assert.equal(sent, 1, "one press, one request");
+  assert.equal(store.runIds().length, 2, "one new job");
   store.close();
 });
 
