@@ -193,6 +193,8 @@ export function notices(before: Snapshot, after: Snapshot): Notice[] {
 }
 
 const UI = join(import.meta.dirname, "ui");
+// The licence text Settings shows (A28); it ships at the package root beside src/.
+const LICENCE = join(import.meta.dirname, "..", "LICENSE");
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".wav": "audio/wav" };
 
 export interface ServeOptions {
@@ -341,6 +343,10 @@ export async function startServe(o: ServeOptions): Promise<Serving> {
         clients.add(res);
         req.on("close", () => clients.delete(res));
         return;
+      }
+      if (req.method === "GET" && url.pathname === "/api/licence") {
+        if (!existsSync(LICENCE)) return send(res, 404, { error: "The licence file is missing." });
+        return send(res, 200, { text: readFileSync(LICENCE, "utf8") });
       }
       if (req.method === "GET" && url.pathname === "/api/repos") {
         if (gh.state !== "in") return send(res, 401, { error: "Sign in to GitHub first." });

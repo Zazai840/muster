@@ -124,6 +124,8 @@ td:not(:nth-child(2)), th { white-space: nowrap; }
 .settings label { display: flex; align-items: center; gap: var(--sm); min-height: var(--row); }
 .settings input[type="number"], .settings select { background: var(--glass); color: var(--text); border: 1px solid var(--glass-edge); border-radius: var(--radius); min-height: var(--button); padding: 0 var(--sm); font: inherit; width: 96px; }
 .settings select { width: auto; }
+.settings .licence-link { align-self: flex-start; color: var(--muted); }
+.licence { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; margin: 0; font: inherit; color: var(--text); }
 .settings input[type="radio"], .settings input[type="checkbox"] { accent-color: var(--focus); width: 16px; height: 16px; }
 
 .screen { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--md); }

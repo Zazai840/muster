@@ -762,7 +762,31 @@ async function save(patch) {
 }
 const radio = (name, v, label, cur) => `<label><input type="radio" name="${name}" value="${v}"${cur === v ? " checked" : ""}> ${label}</label>`;
 
+// The licence text (A28) is one page of Settings: #settings/licence shows it in place of the sections, with a Back control.
+let licence = null; // the LICENSE text, fetched once; { error } when it cannot be read
+async function loadLicence() {
+  try {
+    const r = await fetch("/api/licence");
+    const j = await r.json();
+    licence = r.ok ? j.text : { error: j.error };
+  } catch {
+    licence = { error: "The licence could not be read." };
+  }
+  if (screen() === "settings") render();
+}
+function renderLicence() {
+  if (licence === null) loadLicence();
+  const text = licence === null ? `<p class="muted">Loading the licence</p>` : licence.error ? `<p class="err" role="alert">${esc(licence.error)}</p>` : `<pre class="licence" tabindex="0" aria-label="Licence text">${esc(licence)}</pre>`;
+  main.innerHTML = `<div class="head"><h1>Licence</h1></div>${banner()}
+  <div class="settings">
+    <div class="actions" style="margin-top:0"><button class="glass" data-licence-back>Back</button></div>
+    <section class="panel" aria-labelledby="h-licence"><h2 id="h-licence">Full text</h2>${text}</section>
+  </div>`;
+}
+main.addEventListener("click", (e) => { if (e.target.closest("[data-licence-back]")) location.hash = "#settings"; });
+
 function renderSettings() {
+  if (location.hash.split("/")[1] === "licence") { renderLicence(); return; }
   const st = S.data.settings;
   const subs = st.subscriptions.map((s) => `<li class="row" style="cursor:default">${s}<button class="glass" style="margin-left:auto" data-remove="${s}" aria-label="Remove ${s}">Remove</button></li>`).join("");
   const free = SUBS.filter((s) => !st.subscriptions.includes(s));
@@ -788,6 +812,7 @@ function renderSettings() {
     <section class="panel" aria-labelledby="h-look"><h2 id="h-look">Appearance</h2>
       <fieldset><legend class="vh">Theme</legend>${radio("theme", "system", "Follow the computer", st.theme)}${radio("theme", "dark", "Dark", st.theme)}${radio("theme", "light", "Light", st.theme)}</fieldset>
     </section>
+    <a class="licence-link" href="#settings/licence">Licence</a>
   </div>`;
 }
 

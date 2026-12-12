@@ -1222,3 +1222,10 @@ shown: A · after the pull-request text in one scroll; B · three tabs, Descript
 picked: B · Three tabs on the result: Description, Changes, Gate log
 where: card changes-proof-layout
 note: reverses A113 and A126 (the Inbox shows no diff), as the approved free-tool plan asks; the result is still written like a pull request. The gate now keeps its whole output (to the 20,000 characters the run holds), so a result saved before this shows the last 15 lines. Builder's calls, not asked: the first changed file opens by default; the tab choice and fetched changes are kept per result while the window is open.
+
+## A199 · licence · 2026-12-12
+asked: Where the licence text shows in Settings
+shown: a new Licence section at the foot of Settings; a Licence link at the foot that opens the full text in place of the sections, with a Back control; something else
+picked: A Licence link at the foot of Settings that opens the full text in place of the sections, with a Back control
+where: card muster-licence-placement
+note: Settings keeps its five sections as drawn; the link sits below them and the text is at #settings/licence.

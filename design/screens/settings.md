@@ -5,6 +5,7 @@ Subscriptions: Claude, Codex and Gemini [A43]
 Cost: dollars, pounds or share of the subscription [A66]
 Notifications and sound: the four events [A47, A110]
 Appearance: follows the computer; the person can override it [A137]
+Licence: a Licence link at the foot, below the sections; it opens the full licence text in place of them, with a Back control [A28, A196]
 
 | State | Answer |
 | --- | --- |
